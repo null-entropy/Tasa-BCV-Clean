@@ -19,6 +19,9 @@ keystore.properties
 # Archivos instalables
 *.apk
 
+# Copias temporales de prueba (se limpian al publicar)
+entregas/
+
 # Otros
 *.log
 .DS_Store
