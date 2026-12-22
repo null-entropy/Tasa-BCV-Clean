@@ -6,7 +6,7 @@
         android:type="linear"
         android:angle="270"
         android:startColor="#EBFCECF4"
-        android:endColor="#DFF2D6E5" />
+        android:endColor="#ECF2D6E5" />
     <corners android:radius="24dp" />
     <stroke
         android:width="1.5dp"

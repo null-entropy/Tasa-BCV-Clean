@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Vista previa / initialLayout del widget en modo claro: reutiliza los
+         shapes existentes (no crea fondos nuevos) para ser legible con los
+         colores de texto de values/colors.xml. -->
+    <item name="widget_preview_background" type="drawable">@drawable/widget_bg_grafito_light</item>
+    <item name="widget_preview_chip" type="drawable">@drawable/widget_chip_light</item>
+</resources>

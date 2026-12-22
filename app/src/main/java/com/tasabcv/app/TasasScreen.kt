@@ -12,6 +12,8 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -53,16 +55,46 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import kotlin.math.abs
 
 /** Máximo de caracteres del número formateado (sanity check ≤ 1.000.000 → "1.000.000,00"). */
 private const val MAX_RATE_CHARS = 12
+
+/**
+ * Alto mínimo útil de una ficha de tasa (título + zona central mínima + divisor
+ * + pie con la píldora ampliada). Por debajo de esto la pantalla habilita el
+ * desplazamiento vertical de seguridad en lugar de recortar contenido.
+ */
+private val TasasMinCardHeight = 172.dp
+
+// Píldora de estado del pie: medidas compartidas. La cota de ancho por
+// carácter (0.61 em) es conservadora para Poppins SemiBold (glifo ≤0.58 em
+// medio + separación heredada): si el texto no cabe, se reduce solo lo
+// necesario para nunca cortarse.
+private val PillBaseFontSize = 13.5f
+private const val PillIconSizeDp = 16f
+private const val PillIconGapDp = 6f
+private const val PillPaddingHDp = 14f
+private const val PillPaddingVDp = 6f
+private val PillIconSize = PillIconSizeDp.dp
+private val PillIconGap = PillIconGapDp.dp
+private val PillPaddingH = PillPaddingHDp.dp
+private val PillPaddingV = PillPaddingVDp.dp
+private val PillShape = RoundedCornerShape(18.dp)
 
 @Composable
 fun TasasScreen(viewModel: DolarViewModel) {
@@ -70,7 +102,13 @@ fun TasasScreen(viewModel: DolarViewModel) {
     val isRefreshing by viewModel.isRefreshing.collectAsState()
     val context = LocalContext.current
     val colors = appColors
-    val fecha = remember(uiState.usdState, uiState.eurState) { updatedDate(uiState) }
+    val dash = stringResource(R.string.symbol_dash)
+    val dateUnavailable = stringResource(R.string.date_unavailable)
+    val usdCode = stringResource(R.string.currency_usd_code)
+    val eurCode = stringResource(R.string.currency_eur_code)
+    val updated = remember(uiState.usdState, uiState.eurState, dash, dateUnavailable) {
+        updatedLabel(uiState, dash, dateUnavailable)
+    }
 
     Box(
         modifier = Modifier
@@ -84,25 +122,34 @@ fun TasasScreen(viewModel: DolarViewModel) {
     ) {
         BoxWithConstraints(
             modifier = Modifier
-                .fillMaxSize()
                 .widthIn(max = MaxContentWidth)
+                .fillMaxSize()
         ) {
             val outerH = screenOuterPaddingH(maxWidth)
             val outerV = screenOuterPaddingV(maxHeight)
             val gap = screenSectionGap(maxHeight)
             val isCompactScreen = maxHeight < 540.dp
-            val topBarH = if (isCompactScreen) 50.dp else 60.dp
-            val cardW = (maxWidth - outerH * 2).coerceAtLeast(200.dp)
-            val cardH = ((maxHeight - outerV * 2 - topBarH - gap * 2) / 2).coerceAtLeast(140.dp)
+            // La barra superior incluye la zona táctil de 48dp del botón de
+            // refrescar (el círculo visible mide 38/44dp).
+            val topBarH = if (isCompactScreen) 60.dp else 64.dp
+            val naturalCardH = (maxHeight - outerV * 2 - topBarH - gap * 2) / 2
+            // En alturas insuficientes (ventana dividida o pantalla muy
+            // pequeña) cada ficha conserva un alto mínimo útil y la pantalla
+            // se vuelve desplazable. En tamaños normales no hay desplazamiento.
+            val needsScroll = naturalCardH < TasasMinCardHeight
+            val scrollState = rememberScrollState()
+            val columnModifier = if (needsScroll) {
+                Modifier.fillMaxSize().verticalScroll(scrollState)
+            } else {
+                Modifier.fillMaxSize()
+            }
 
             Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = outerH, vertical = outerV),
+                modifier = columnModifier.padding(horizontal = outerH, vertical = outerV),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 TasasTopBar(
-                    fecha = fecha,
+                    label = updated,
                     isRefreshing = isRefreshing,
                     compact = isCompactScreen,
                     onRefresh = { viewModel.refresh() }
@@ -112,16 +159,19 @@ fun TasasScreen(viewModel: DolarViewModel) {
                 // y tarjeta EUR) miden exactamente lo mismo.
                 Spacer(Modifier.height(gap))
 
+                val cardModifier = if (needsScroll) {
+                    Modifier.fillMaxWidth().height(TasasMinCardHeight)
+                } else {
+                    Modifier.weight(1f).fillMaxWidth()
+                }
+
                 CurrencyCard(
                     title = stringResource(R.string.currency_usd_title),
                     state = uiState.usdState,
                     isRefreshing = isRefreshing,
-                    cardW = cardW,
-                    cardH = cardH,
-                    onCopy = { copyRate(context, it, "USD") },
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
+                    copyActionLabel = stringResource(R.string.tasas_copy_usd_a11y),
+                    onCopy = { copyRate(context, it, usdCode) },
+                    modifier = cardModifier
                 )
 
                 Spacer(Modifier.height(gap))
@@ -130,24 +180,61 @@ fun TasasScreen(viewModel: DolarViewModel) {
                     title = stringResource(R.string.currency_eur_title),
                     state = uiState.eurState,
                     isRefreshing = isRefreshing,
-                    cardW = cardW,
-                    cardH = cardH,
-                    onCopy = { copyRate(context, it, "EUR") },
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
+                    copyActionLabel = stringResource(R.string.tasas_copy_eur_a11y),
+                    onCopy = { copyRate(context, it, eurCode) },
+                    modifier = cardModifier
                 )
             }
         }
     }
 }
 
-/** Fecha de la barra superior: la del primer estado Loaded (USD, luego EUR). */
-private fun updatedDate(uiState: DolarUiState): String {
-    val raw = listOf(uiState.usdState, uiState.eurState)
-        .filterIsInstance<SingleRateState.Loaded>()
-        .firstOrNull()?.rate?.fechaActualizacion.orEmpty()
-    return if (raw.isBlank()) "—" else Format.fecha(raw)
+/** Etiqueta de fecha de la barra superior de Tasas. */
+private sealed interface UpdatedLabel {
+    /** Una sola fecha (ambas monedas coinciden o solo hay una cargada). */
+    data class Single(val date: String) : UpdatedLabel
+
+    /** Fechas distintas por moneda: se muestran una por línea, sin ambigüedad. */
+    data class PerCurrency(val usdDate: String, val eurDate: String) : UpdatedLabel
+}
+
+private fun formatDateOrDash(raw: String, dash: String, unavailable: String): String =
+    if (raw.isBlank()) dash else Format.fecha(raw, unavailable)
+
+/**
+ * Fecha de la barra superior: si ambas monedas están cargadas con la misma
+ * fecha (o solo una está cargada) se muestra una única fecha; si difieren se
+ * muestran las dos, identificadas por moneda, para que no haya duda de a qué
+ * tasa corresponde cada una.
+ */
+private fun updatedLabel(
+    uiState: DolarUiState,
+    dash: String,
+    unavailable: String
+): UpdatedLabel {
+    val usdRate = (uiState.usdState as? SingleRateState.Loaded)?.rate
+    val eurRate = (uiState.eurState as? SingleRateState.Loaded)?.rate
+    return when {
+        usdRate != null && eurRate != null -> {
+            if (usdRate.fechaActualizacion.take(10) == eurRate.fechaActualizacion.take(10)) {
+                UpdatedLabel.Single(
+                    formatDateOrDash(usdRate.fechaActualizacion, dash, unavailable)
+                )
+            } else {
+                UpdatedLabel.PerCurrency(
+                    formatDateOrDash(usdRate.fechaActualizacion, dash, unavailable),
+                    formatDateOrDash(eurRate.fechaActualizacion, dash, unavailable)
+                )
+            }
+        }
+        usdRate != null -> UpdatedLabel.Single(
+            formatDateOrDash(usdRate.fechaActualizacion, dash, unavailable)
+        )
+        eurRate != null -> UpdatedLabel.Single(
+            formatDateOrDash(eurRate.fechaActualizacion, dash, unavailable)
+        )
+        else -> UpdatedLabel.Single(dash)
+    }
 }
 
 /**
@@ -157,15 +244,21 @@ private fun updatedDate(uiState: DolarUiState): String {
  */
 @Composable
 private fun TasasTopBar(
-    fecha: String,
+    label: UpdatedLabel,
     isRefreshing: Boolean,
     compact: Boolean,
     onRefresh: () -> Unit
 ) {
     val colors = appColors
     val buttonSize = if (compact) 38.dp else 44.dp
+    val touchSize = 48.dp
     val padV = if (compact) 6.dp else 8.dp
     val padH = if (compact) 16.dp else 20.dp
+    val maxTextScale = if (compact) 1.0f else 1.15f
+    val refreshDescription = stringResource(
+        if (isRefreshing) R.string.tasas_refresh_updating_a11y
+        else R.string.tasas_refresh_a11y
+    )
 
     Row(
         modifier = Modifier
@@ -174,37 +267,116 @@ private fun TasasTopBar(
             .padding(horizontal = padH, vertical = padV),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(
-            text = stringResource(R.string.screen_tasas_updated, fecha),
-            fontSize = 14f.boundedSp(maxScale = if (compact) 1.0f else 1.15f),
-            fontWeight = FontWeight.Medium,
-            color = colors.muted,
-            maxLines = 1,
-            modifier = Modifier.weight(1f)
-        )
+        BoxWithConstraints(modifier = Modifier.weight(1f)) {
+            val dateFontScale = LocalDensity.current.fontScale
+            when (label) {
+                is UpdatedLabel.Single -> {
+                    val text = stringResource(R.string.screen_tasas_updated, label.date)
+                    val base = fittedSingleLineBase(
+                        base = 14f,
+                        maxFontScale = maxTextScale,
+                        fontScale = dateFontScale,
+                        textLength = text.length,
+                        availableWidthDp = maxWidth.value,
+                        inheritedLetterSpacing = false,
+                        minBase = 5f
+                    )
+                    Text(
+                        text = text,
+                        fontSize = base.boundedSp(maxTextScale),
+                        fontWeight = FontWeight.Medium,
+                        color = colors.muted,
+                        letterSpacing = 0.sp,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                is UpdatedLabel.PerCurrency -> {
+                    // Dos líneas (13sp base, autoajustadas al ancho): caben
+                    // dentro de la zona de 48dp y la barra conserva su alto.
+                    val usdText =
+                        stringResource(R.string.screen_tasas_updated_usd, label.usdDate)
+                    val eurText =
+                        stringResource(R.string.screen_tasas_updated_eur, label.eurDate)
+                    val usdBase = fittedSingleLineBase(
+                        base = 13f,
+                        maxFontScale = maxTextScale,
+                        fontScale = dateFontScale,
+                        textLength = usdText.length,
+                        availableWidthDp = maxWidth.value,
+                        inheritedLetterSpacing = false,
+                        minBase = 5f
+                    )
+                    val eurBase = fittedSingleLineBase(
+                        base = 13f,
+                        maxFontScale = maxTextScale,
+                        fontScale = dateFontScale,
+                        textLength = eurText.length,
+                        availableWidthDp = maxWidth.value,
+                        inheritedLetterSpacing = false,
+                        minBase = 5f
+                    )
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            text = usdText,
+                            fontSize = usdBase.boundedSp(maxTextScale),
+                            fontWeight = FontWeight.Medium,
+                            color = colors.muted,
+                            letterSpacing = 0.sp,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                        Text(
+                            text = eurText,
+                            fontSize = eurBase.boundedSp(maxTextScale),
+                            fontWeight = FontWeight.Medium,
+                            color = colors.muted,
+                            letterSpacing = 0.sp,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+            }
+        }
 
+        // Zona táctil de 48dp con el círculo visual de 38/44dp centrado dentro.
         Box(
             modifier = Modifier
-                .size(buttonSize)
-                .glassRaised(colors, CircleShape, elevation = 6.dp)
-                .pulseClick(pressedScale = 0.85f) {
-                    if (!isRefreshing) onRefresh()
-                },
+                .size(touchSize)
+                .pulseClick(
+                    pressedScale = 0.85f,
+                    enabled = !isRefreshing,
+                    role = Role.Button
+                ) {
+                    onRefresh()
+                }
+                .semantics { contentDescription = refreshDescription },
             contentAlignment = Alignment.Center
         ) {
-            if (isRefreshing) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(20.dp),
-                    strokeWidth = 2.dp,
-                    color = colors.accent
-                )
-            } else {
-                Icon(
-                    Icons.Filled.Refresh,
-                    contentDescription = "Actualizar",
-                    tint = colors.accent,
-                    modifier = Modifier.size(if (compact) 20.dp else 22.dp)
-                )
+            Box(
+                modifier = Modifier
+                    .size(buttonSize)
+                    .glassRaised(colors, CircleShape, elevation = 6.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                if (isRefreshing) {
+                    CircularProgressIndicator(
+                        modifier = Modifier
+                            .size(20.dp)
+                            .clearAndSetSemantics {},
+                        strokeWidth = 2.dp,
+                        color = colors.accent
+                    )
+                } else {
+                    Icon(
+                        Icons.Filled.Refresh,
+                        contentDescription = null,
+                        tint = colors.accent,
+                        modifier = Modifier.size(if (compact) 20.dp else 22.dp)
+                    )
+                }
             }
         }
     }
@@ -213,9 +385,9 @@ private fun TasasTopBar(
 /**
  * Ficha de divisa INTERACTIVA: la ficha entera actúa como botón que copia la
  * tasa. Al tocar hace un pulso one-shot ([pulseClick]: sin estado presionado
- * persistente) y al soltar se copia el monto (Toast + destello en la pill del
- * pie). Solo es presionable con tasa cargada (Loaded); en Loading/Empty queda
- * elevada estática.
+ * persistente) y al soltar se copia el monto; la píldora del pie destella
+ * «Tasa copiada» como único aviso. Solo es presionable con tasa cargada
+ * (Loaded); en Loading/Empty queda elevada estática.
  *
  * Esqueleto unificado y 100% responsivo para TODOS los estados: título arriba,
  * zona de tasa expandida (weight 1f), divisor fijo y pie de estado abajo.
@@ -227,8 +399,7 @@ fun CurrencyCard(
     title: String,
     state: SingleRateState,
     isRefreshing: Boolean,
-    cardW: Dp,
-    cardH: Dp,
+    copyActionLabel: String,
     onCopy: (DolarRate) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -246,204 +417,280 @@ fun CurrencyCard(
         }
     }
 
-    val cardPadV = when {
-        cardH >= 250.dp -> 20.dp
-        cardH >= 210.dp -> 14.dp
-        else -> 10.dp
-    }
-    val cardPadH = if (cardW < 290.dp) 12.dp else 16.dp
-    val titleSize = when {
-        cardH >= 250.dp -> 18f
-        cardH >= 210.dp -> 16f
-        else -> 15f
-    }
-    val titleGap = when {
-        cardH >= 250.dp -> 12.dp
-        cardH >= 210.dp -> 8.dp
-        else -> 4.dp
-    }
-    val deltaGap = when {
-        cardH >= 250.dp -> 10.dp
-        cardH >= 210.dp -> 6.dp
-        else -> 4.dp
-    }
-    val deltaSlotHeight = if (cardH >= 220.dp) 36.dp else 30.dp
-    val deltaFontSize = if (cardH >= 220.dp) 17f else 14.5f
-    val dividerGap = when {
-        cardH >= 250.dp -> 12.dp
-        cardH >= 210.dp -> 8.dp
-        else -> 6.dp
-    }
-    val footerHeight = when {
-        cardH >= 250.dp -> 48.dp
-        cardH >= 210.dp -> 38.dp
-        else -> 32.dp
-    }
-    val maxTextScale = if (cardH >= 260.dp) 1.15f else 1.0f
+    // El ancho y el alto REALES asignados a la ficha (por weight o por el
+    // mínimo de seguridad) gobiernan todas las medidas: nunca se asume un
+    // tamaño distinto del disponible (evita desbordes en ventanas bajas).
+    BoxWithConstraints(modifier = modifier) {
+        val cardW = maxWidth
+        val cardH = maxHeight
 
-    Column(
-        modifier = modifier
-            .glassRaised(colors, RoundedCornerShape(32.dp), elevation = 12.dp)
-            .then(
-                if (state is SingleRateState.Loaded) {
-                    // Pulso one-shot al tocar: sin estado presionado
-                    // persistente, nada que pueda quedar colgado.
-                    Modifier.pulseClick(pressedScale = 0.97f) {
-                        onCopy(state.rate)
-                        flashKey++
-                    }
-                } else {
-                    Modifier
-                }
-            )
-            .padding(horizontal = cardPadH, vertical = cardPadV),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Text(
-            text = title,
-            fontSize = titleSize.boundedSp(maxTextScale),
-            fontWeight = FontWeight.SemiBold,
-            color = colors.muted,
-            maxLines = 1
-        )
-        Spacer(Modifier.height(titleGap))
+        val cardPadV = when {
+            cardH >= 250.dp -> 20.dp
+            cardH >= 210.dp -> 14.dp
+            else -> 10.dp
+        }
+        val cardPadH = if (cardW < 290.dp) 12.dp else 16.dp
+        val titleSize = when {
+            cardH >= 250.dp -> 18f
+            cardH >= 210.dp -> 16f
+            else -> 15f
+        }
+        val titleGap = when {
+            cardH >= 250.dp -> 12.dp
+            cardH >= 210.dp -> 8.dp
+            else -> 4.dp
+        }
+        val deltaGap = when {
+            cardH >= 250.dp -> 10.dp
+            cardH >= 210.dp -> 6.dp
+            else -> 4.dp
+        }
+        val deltaSlotHeight = if (cardH >= 220.dp) 36.dp else 30.dp
+        val deltaFontSize = if (cardH >= 220.dp) 17f else 14.5f
+        val dividerGap = when {
+            cardH >= 250.dp -> 12.dp
+            cardH >= 210.dp -> 8.dp
+            else -> 6.dp
+        }
+        // El pie aloja la píldora ampliada (13,5sp + 12dp de relleno vertical
+        // ≈ 31dp; con escala 1,3 ≈ 37dp) holgada, sin tocar el divisor.
+        val footerHeight = when {
+            cardH >= 250.dp -> 50.dp
+            cardH >= 210.dp -> 40.dp
+            else -> 36.dp
+        }
+        // La letra del sistema crece más solo donde el alto lo permite.
+        val maxTextScale = when {
+            cardH >= 300.dp -> 1.3f
+            cardH >= 260.dp -> 1.15f
+            else -> 1.0f
+        }
+        // Altura real de la línea del título: Poppins mide 1.4 em (ascenso 1.05 +
+        // descenso 0.35) y boundedSp la escala hasta maxTextScale. Sustituye al
+        // margen fijo de 22.dp para que el cálculo por alto cuadre en todo tamaño.
+        val titleScale = LocalDensity.current.fontScale
+            .coerceIn(0.85f, maxTextScale.coerceAtLeast(1f))
+        val titleLineHeight = (titleSize * titleScale * 1.4f).dp
+        val innerWidthDp = (cardW - cardPadH * 2).value
+        val pillTextMaxWidthDp =
+            (innerWidthDp - PillPaddingHDp * 2 - PillIconSizeDp - PillIconGapDp).coerceAtLeast(40f)
 
-        // Zona de tasa: la MISMA zona visual en los 3 estados (sin saltos al
-        // terminar de cargar). El divisor y el pie quedan fijos abajo.
-        Box(
+        Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f),
-            contentAlignment = Alignment.Center
-        ) {
-            when (state) {
-                is SingleRateState.Loading -> {
-                    val spinnerSize = if (cardH < 210.dp) 28.dp else 36.dp
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(spinnerSize),
-                            strokeWidth = 3.dp,
-                            color = colors.accent
-                        )
-                        Spacer(Modifier.height(if (cardH < 210.dp) 8.dp else 14.dp))
-                        Text(
-                            "Cargando...",
-                            fontSize = 14f.boundedSp(maxTextScale),
-                            fontWeight = FontWeight.Medium,
-                            color = colors.muted,
-                            maxLines = 1
-                        )
-                    }
-                }
-                is SingleRateState.Empty -> {
-                    val iconSize = if (cardH < 210.dp) 34.dp else 48.dp
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Icon(
-                            Icons.Filled.CloudOff,
-                            contentDescription = null,
-                            modifier = Modifier.size(iconSize),
-                            tint = colors.muted
-                        )
-                        Spacer(Modifier.height(if (cardH < 210.dp) 8.dp else 14.dp))
-                        Text(
-                            text = state.errorMessage,
-                            fontSize = 14f.boundedSp(maxTextScale),
-                            color = colors.error,
-                            textAlign = TextAlign.Center,
-                            maxLines = 2
-                        )
-                    }
-                }
-                is SingleRateState.Loaded -> {
-                    val rate = state.rate
-                    val formatted = remember(rate.promedio) { Format.number(rate.promedio) }
-
-                    val baseSize = when {
-                        formatted.length <= 6 -> 52f
-                        formatted.length <= 8 -> 44f
-                        formatted.length <= 9 -> 40f
-                        else -> 34f
-                    }
-                    // Tope por ancho interior de la tarjeta: dígitos (0.60em),
-                    // separadores (0.30em) + espacio + "Bs" (~0.72em).
-                    val innerWidthDp = (cardW - cardPadH * 2).value
-                    val seps = formatted.count { it == '.' || it == ',' }
-                    val digits = formatted.length - seps
-                    val totalEmUnits = digits * 0.60f + seps * 0.30f + 0.72f
-                    val maxByWidth = ((innerWidthDp - 8f) / totalEmUnits).coerceAtLeast(20f)
-
-                    // Tope por alto disponible en la zona central de la tarjeta.
-                    val centerHeightDp =
-                        (cardH - cardPadV * 2 - 22.dp - titleGap - dividerGap - footerHeight).value
-                    val maxByHeight =
-                        ((centerHeightDp - deltaSlotHeight.value - deltaGap.value) * 0.72f).coerceAtLeast(22f)
-
-                    val targetFontSize = minOf(baseSize, maxByWidth, maxByHeight)
-
-                    val valueFontSize by animateFloatAsState(
-                        targetValue = targetFontSize,
-                        animationSpec = MotionSpring,
-                        label = "ValueFontSize"
-                    )
-
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        // Odómetro por dígitos: cada carácter rueda de forma
-                        // independiente (hacia arriba si sube, hacia abajo si
-                        // baja) con desvanecimiento, sin cortes ni superposiciones.
-                        Row(
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.Bottom,
-                            modifier = Modifier.fillMaxWidth()
+                .fillMaxSize()
+                .then(
+                    if (state is SingleRateState.Loaded) {
+                        // Pulso one-shot al tocar: sin estado presionado
+                        // persistente, nada que pueda quedar colgado. Va antes
+                        // del cristal para escalar todo el conjunto visual.
+                        Modifier.pulseClick(
+                            pressedScale = 0.97f,
+                            role = Role.Button,
+                            onClickLabel = copyActionLabel
                         ) {
-                            RollingNumber(
-                                value = rate.promedio,
-                                text = formatted,
-                                fontSize = valueFontSize,
-                                color = colors.onSurface
+                            onCopy(state.rate)
+                            flashKey++
+                        }
+                    } else {
+                        Modifier
+                    }
+                )
+                .glassRaised(colors, RoundedCornerShape(32.dp), elevation = 12.dp)
+                .padding(horizontal = cardPadH, vertical = cardPadV),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text(
+                text = title,
+                fontSize = titleSize.boundedSp(maxTextScale),
+                fontWeight = FontWeight.SemiBold,
+                color = colors.muted,
+                maxLines = 1
+            )
+            Spacer(Modifier.height(titleGap))
+
+            // Zona de tasa: la MISMA zona visual en los 3 estados (sin saltos al
+            // terminar de cargar). El divisor y el pie quedan fijos abajo.
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                contentAlignment = Alignment.Center
+            ) {
+                when (state) {
+                    is SingleRateState.Loading -> {
+                        val spinnerSize = when {
+                            cardH >= 250.dp -> 36.dp
+                            cardH >= 210.dp -> 30.dp
+                            else -> 26.dp
+                        }
+                        val spinnerGap = when {
+                            cardH >= 250.dp -> 14.dp
+                            cardH >= 210.dp -> 8.dp
+                            else -> 6.dp
+                        }
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(spinnerSize),
+                                strokeWidth = 3.dp,
+                                color = colors.accent
                             )
-                            Spacer(Modifier.width(6.dp))
+                            Spacer(Modifier.height(spinnerGap))
                             Text(
-                                text = "Bs",
-                                fontSize = (valueFontSize * 0.5f).boundedSp(1f),
-                                fontWeight = FontWeight.Bold,
-                                color = colors.onSurface,
-                                maxLines = 1,
-                                softWrap = false,
-                                modifier = Modifier.padding(bottom = (valueFontSize * 0.135f).dp)
+                                text = stringResource(R.string.tasas_loading),
+                                fontSize = 14f.boundedSp(maxTextScale),
+                                fontWeight = FontWeight.Medium,
+                                color = colors.muted,
+                                maxLines = 1
                             )
                         }
-
-                        // Slot del delta SIEMPRE reservado y ocupado: el valor
-                        // queda a la misma altura en USD y EUR en cualquier caso.
-                        Spacer(Modifier.height(deltaGap))
-                        DeltaSlot(
-                            current = rate.promedio,
-                            previous = rate.previousPromedio,
-                            slotHeight = deltaSlotHeight,
-                            fontSize = deltaFontSize
+                    }
+                    is SingleRateState.Empty -> {
+                        val iconSize = when {
+                            cardH >= 250.dp -> 48.dp
+                            cardH >= 210.dp -> 38.dp
+                            else -> 30.dp
+                        }
+                        val iconGap = when {
+                            cardH >= 250.dp -> 14.dp
+                            cardH >= 210.dp -> 8.dp
+                            else -> 6.dp
+                        }
+                        // El mensaje cabe en 2 líneas: el autoajuste usa el
+                        // ancho interior real × 2 (sin separación extra). En
+                        // 320dp+ conserva 14sp; en 240-300dp reduce lo justo
+                        // para no necesitar una tercera línea.
+                        val emptyFontScale = LocalDensity.current.fontScale
+                        val errorBase = fittedSingleLineBase(
+                            base = 14f,
+                            maxFontScale = maxTextScale,
+                            fontScale = emptyFontScale,
+                            textLength = state.errorMessage.length,
+                            availableWidthDp = innerWidthDp * 2f,
+                            inheritedLetterSpacing = false,
+                            minBase = 5f
                         )
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Icon(
+                                Icons.Filled.CloudOff,
+                                contentDescription = null,
+                                modifier = Modifier.size(iconSize),
+                                tint = colors.muted
+                            )
+                            Spacer(Modifier.height(iconGap))
+                            Text(
+                                text = state.errorMessage,
+                                fontSize = errorBase.boundedSp(maxTextScale),
+                                letterSpacing = 0.sp,
+                                color = colors.error,
+                                textAlign = TextAlign.Center,
+                                maxLines = 2
+                            )
+                        }
+                    }
+                    is SingleRateState.Loaded -> {
+                        val rate = state.rate
+                        val formatted = remember(rate.promedio) { Format.number(rate.promedio) }
+
+                        val baseSize = when {
+                            formatted.length <= 6 -> 52f
+                            formatted.length <= 8 -> 44f
+                            formatted.length <= 9 -> 40f
+                            else -> 34f
+                        }
+                        // Tope por ancho interior de la tarjeta: dígitos (0.68em:
+                        // avance máximo real de Poppins 0.677em), separadores
+                        // (0.31em: avance máximo 0.287em) + espacio + "Bs" (~0.61em
+                        // a medio tamaño + separación ≈ 0.73em en total).
+                        val seps = formatted.count { it == '.' || it == ',' }
+                        val digits = formatted.length - seps
+                        val totalEmUnits = digits * 0.68f + seps * 0.31f + 0.73f
+                        val maxByWidth = ((innerWidthDp - 8f) / totalEmUnits).coerceAtLeast(20f)
+
+                        // Tope por alto disponible en la zona central de la tarjeta.
+                        // La fila del valor mide 1.4 em (altura natural de Poppins),
+                        // así que el tope es 1/1.4 ≈ 0.71 del alto útil restante.
+                        val centerHeightDp = (
+                            cardH - cardPadV * 2 - titleLineHeight - titleGap - dividerGap -
+                                footerHeight - 1.dp
+                            ).value
+                        val maxByHeight =
+                            ((centerHeightDp - deltaSlotHeight.value - deltaGap.value) * 0.71f)
+                                .coerceAtLeast(22f)
+
+                        val targetFontSize = minOf(baseSize, maxByWidth, maxByHeight)
+
+                        val valueFontSize by animateFloatAsState(
+                            targetValue = targetFontSize,
+                            animationSpec = MotionSpring,
+                            label = "ValueFontSize"
+                        )
+                        // Tamaño renderizado real de boundedSp(1f): fontSize ×
+                        // min(fontScale,1). Con letra reducida (<1) el glifo es
+                        // menor que el base y el «Bs» debe alinear contra el
+                        // tamaño real, no contra el base.
+                        val renderedValueEm = valueFontSize * LocalDensity.current.fontScale
+                            .coerceAtMost(1f)
+
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            // Odómetro por dígitos: cada carácter rueda de forma
+                            // independiente (hacia arriba si sube, hacia abajo si
+                            // baja) con desvanecimiento, sin cortes ni superposiciones.
+                            Row(
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.Bottom,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                RollingNumber(
+                                    value = rate.promedio,
+                                    text = formatted,
+                                    fontSize = valueFontSize,
+                                    color = colors.onSurface
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = stringResource(R.string.currency_bs_suffix),
+                                    fontSize = (valueFontSize * 0.5f).boundedSp(1f),
+                                    fontWeight = FontWeight.Bold,
+                                    color = colors.onSurface,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(bottom = (renderedValueEm * 0.135f).dp)
+                                )
+                            }
+
+                            // Slot del delta SIEMPRE reservado y ocupado: el valor
+                            // queda a la misma altura en USD y EUR en cualquier caso.
+                            Spacer(Modifier.height(deltaGap))
+                            DeltaSlot(
+                                current = rate.promedio,
+                                previous = rate.previousPromedio,
+                                slotHeight = deltaSlotHeight,
+                                fontSize = deltaFontSize
+                            )
+                        }
                     }
                 }
             }
-        }
 
-        // Divisor fijo: separa la zona de tasa del pie de estado.
-        HorizontalDivider(color = colors.divider)
-        Spacer(Modifier.height(dividerGap))
+            // Divisor fijo: separa la zona de tasa del pie de estado.
+            HorizontalDivider(color = colors.divider)
+            Spacer(Modifier.height(dividerGap))
 
-        // Pie SIEMPRE presente con la pill de estado de conexión
-        // PERFECTAMENTE centrada en TODOS los estados.
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(footerHeight),
-            contentAlignment = Alignment.Center
-        ) {
-            StatusPill(
-                status = connectionStatus(state, isRefreshing),
-                flash = showFlash,
-                maxFontScale = maxTextScale
-            )
+            // Pie SIEMPRE presente con la pill de estado de conexión
+            // PERFECTAMENTE centrada en TODOS los estados.
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(footerHeight),
+                contentAlignment = Alignment.Center
+            ) {
+                StatusPill(
+                    status = connectionStatus(state, isRefreshing),
+                    flash = showFlash,
+                    maxFontScale = maxTextScale,
+                    maxTextWidthDp = pillTextMaxWidthDp
+                )
+            }
         }
     }
 }
@@ -472,7 +719,7 @@ private fun connectionStatus(state: SingleRateState, isRefreshing: Boolean): Con
         is SingleRateState.Loading -> ConnectionStatus.Connecting
         is SingleRateState.Empty -> ConnectionStatus.Offline
         is SingleRateState.Loaded -> when {
-            state.isFromCache && state.warning != null -> ConnectionStatus.OfflineCached
+            state.isFromCache && state.isStale -> ConnectionStatus.OfflineCached
             state.isFromCache && isRefreshing -> ConnectionStatus.Updating
             else -> ConnectionStatus.Online
         }
@@ -480,17 +727,26 @@ private fun connectionStatus(state: SingleRateState, isRefreshing: Boolean): Con
 
 /**
  * Pill del pie (donde vivían los botones copiar/compartir): HERMANA VISUAL del
- * chip del delta — fondo translúcido 10% + borde 28% + esquinas 16dp — con el
+ * chip del delta — fondo translúcido 10% + borde 28% + esquinas 18dp — con el
  * color según estado (verde actualizado, rojo sin conexión, neutro conectando,
  * acento al destellar "Tasa copiada"). El color ES el estado: sin punto
  * separado. Al copiar destella y regresa sola al estado correspondiente.
+ *
+ * Tipografía ampliada (13,5sp base, ícono 16dp, relleno 14×6dp) y
+ * autoajustada al ancho real disponible: en mensajes largos o pantallas de
+ * 320dp el texto reduce solo lo necesario para NUNCA cortarse en una línea.
  *
  * UN solo AnimatedContent maneja todos los cambios (estado ↔ estado y estado ↔
  * destello): cuando el mensaje no cambia no anima nada (targetState igual);
  * las transiciones usan los muelles compartidos, sin capas ni loops.
  */
 @Composable
-private fun StatusPill(status: ConnectionStatus, flash: Boolean, maxFontScale: Float) {
+private fun StatusPill(
+    status: ConnectionStatus,
+    flash: Boolean,
+    maxFontScale: Float,
+    maxTextWidthDp: Float
+) {
     val colors = appColors
     val content = pillContent(status, flash)
     val pillColor = when (content) {
@@ -501,11 +757,13 @@ private fun StatusPill(status: ConnectionStatus, flash: Boolean, maxFontScale: F
             ConnectionStatus.OfflineCached, ConnectionStatus.Offline -> colors.error
         }
     }
+    val fontScale = LocalDensity.current.fontScale
+
     Box(
         modifier = Modifier
-            .background(pillColor.copy(alpha = 0.10f), RoundedCornerShape(16.dp))
-            .border(1.dp, pillColor.copy(alpha = 0.28f), RoundedCornerShape(16.dp))
-            .padding(horizontal = 12.dp, vertical = 5.dp),
+            .background(pillColor.copy(alpha = 0.10f), PillShape)
+            .border(1.dp, pillColor.copy(alpha = 0.28f), PillShape)
+            .padding(horizontal = PillPaddingH, vertical = PillPaddingV),
         contentAlignment = Alignment.Center
     ) {
         AnimatedContent(
@@ -518,9 +776,14 @@ private fun StatusPill(status: ConnectionStatus, flash: Boolean, maxFontScale: F
             },
             label = "StatusPill"
         ) { pill ->
+            val label = when (pill) {
+                PillContent.CopyFlash -> stringResource(R.string.tasas_status_copied)
+                is PillContent.Status -> stringResource(statusLabelRes(pill.status))
+            }
+            val fontSize = pillFontSize(label, maxTextWidthDp, maxFontScale, fontScale)
             when (pill) {
-                PillContent.CopyFlash -> CopyFlashRow(maxFontScale)
-                is PillContent.Status -> StatusRow(pill.status, maxFontScale)
+                PillContent.CopyFlash -> CopyFlashRow(label, fontSize, maxFontScale)
+                is PillContent.Status -> StatusRow(pill.status, label, fontSize, maxFontScale)
             }
         }
     }
@@ -535,85 +798,133 @@ private sealed interface PillContent {
 private fun pillContent(status: ConnectionStatus, flash: Boolean): PillContent =
     if (flash) PillContent.CopyFlash else PillContent.Status(status)
 
+private fun statusLabelRes(status: ConnectionStatus): Int = when (status) {
+    ConnectionStatus.Online -> R.string.tasas_status_online
+    ConnectionStatus.Updating -> R.string.tasas_status_updating
+    ConnectionStatus.Connecting -> R.string.tasas_status_connecting
+    ConnectionStatus.OfflineCached -> R.string.tasas_status_offline_cached
+    ConnectionStatus.Offline -> R.string.tasas_status_offline
+}
+
+/**
+ * Tamaño base de la letra de la píldora: 13,5sp, reducido solo si la etiqueta
+ * no cabe en el ancho real restante (pantallas de 320dp o escalas grandes).
+ * Conserva la misma semántica de escala que [boundedSp] para que el resultado
+ * renderizado nunca supere el ancho disponible.
+ */
+private fun pillFontSize(
+    label: String,
+    maxTextWidthDp: Float,
+    maxFontScale: Float,
+    fontScale: Float
+): Float = fittedSingleLineBase(
+    base = PillBaseFontSize,
+    maxFontScale = maxFontScale,
+    fontScale = fontScale,
+    textLength = label.length,
+    availableWidthDp = maxTextWidthDp,
+    inheritedLetterSpacing = false,
+    minBase = 8f,
+    charEm = 0.61f,
+    horizontalMarginDp = 0f
+)
+
 /** Mensaje del destello: "Tasa copiada" con check, en color de acento. */
 @Composable
-private fun CopyFlashRow(maxFontScale: Float) {
+private fun CopyFlashRow(label: String, fontSize: Float, maxFontScale: Float) {
     val colors = appColors
     Row(verticalAlignment = Alignment.CenterVertically) {
         Icon(
             Icons.Filled.Check,
             contentDescription = null,
-            modifier = Modifier.size(14.dp),
+            modifier = Modifier.size(PillIconSize),
             tint = colors.accent
         )
-        Spacer(Modifier.width(5.dp))
-        Text(
-            "Tasa copiada",
-            fontSize = 12f.boundedSp(maxFontScale),
-            fontWeight = FontWeight.SemiBold,
+        Spacer(Modifier.width(PillIconGap))
+        StatusText(
+            label = label,
             color = colors.accent,
-            maxLines = 1
+            fontSize = fontSize,
+            maxFontScale = maxFontScale,
+            liveRegion = true
         )
     }
 }
 
 /** Mensajes de estado de conexión: el color del texto replica el del chip. */
 @Composable
-private fun StatusRow(status: ConnectionStatus, maxFontScale: Float) {
+private fun StatusRow(
+    status: ConnectionStatus,
+    label: String,
+    fontSize: Float,
+    maxFontScale: Float
+) {
     val colors = appColors
     Row(verticalAlignment = Alignment.CenterVertically) {
         when (status) {
-            ConnectionStatus.Online -> {
-                StatusText("Actualizado", color = colors.deltaDown, maxFontScale = maxFontScale)
-            }
-            ConnectionStatus.Updating -> {
-                StatusText("Actualizando…", color = colors.muted, maxFontScale = maxFontScale)
-            }
-            ConnectionStatus.Connecting -> {
-                StatusText("Conectando…", color = colors.muted, maxFontScale = maxFontScale)
-            }
-            ConnectionStatus.OfflineCached -> {
+            ConnectionStatus.Online ->
+                StatusText(label, colors.deltaDown, fontSize, maxFontScale)
+            ConnectionStatus.Updating, ConnectionStatus.Connecting ->
+                StatusText(label, colors.muted, fontSize, maxFontScale)
+            ConnectionStatus.OfflineCached, ConnectionStatus.Offline -> {
                 StatusIcon(icon = Icons.Filled.WifiOff, tint = colors.error)
-                Spacer(Modifier.width(5.dp))
-                StatusText("Sin conexión; mostrando caché", color = colors.error, maxFontScale = maxFontScale)
-            }
-            ConnectionStatus.Offline -> {
-                StatusIcon(icon = Icons.Filled.WifiOff, tint = colors.error)
-                Spacer(Modifier.width(5.dp))
-                StatusText("Sin conexión; sin caché", color = colors.error, maxFontScale = maxFontScale)
+                Spacer(Modifier.width(PillIconGap))
+                StatusText(label, colors.error, fontSize, maxFontScale)
             }
         }
     }
 }
 
 @Composable
-private fun StatusText(text: String, color: Color, maxFontScale: Float) {
+private fun StatusText(
+    label: String,
+    color: Color,
+    fontSize: Float,
+    maxFontScale: Float,
+    liveRegion: Boolean = false
+) {
     Text(
-        text = text,
-        fontSize = 12f.boundedSp(maxFontScale),
+        text = label,
+        fontSize = fontSize.boundedSp(maxFontScale),
         fontWeight = FontWeight.SemiBold,
+        // Sin separación extra de letras (como el odómetro): el ancho real
+        // depende solo del glifo y la cota de 0,61em/carácter de [pillFontSize]
+        // garantiza que quepa incluso con fontScale 2,0 en 320dp.
+        letterSpacing = 0.sp,
         color = color,
-        maxLines = 1
+        maxLines = 1,
+        softWrap = false,
+        // Solo el destello «Tasa copiada» es región viva: TalkBack lo anuncia
+        // al copiar sin anunciar de más en los estados normales.
+        modifier = if (liveRegion) {
+            Modifier.semantics { this.liveRegion = LiveRegionMode.Polite }
+        } else {
+            Modifier
+        }
     )
 }
 
-/** Ícono de estado pequeño (WifiOff): siempre rojo de error. */
+/** Ícono de estado de la píldora (16dp): WifiOff siempre en rojo de error. */
 @Composable
 private fun StatusIcon(icon: ImageVector, tint: Color) {
     Icon(
         icon,
         contentDescription = null,
-        modifier = Modifier.size(14.dp),
+        modifier = Modifier.size(PillIconSize),
         tint = tint
     )
 }
+
+/** Datos de un delta real que viajan como estado destino para conservarse al salir. */
+private data class Delta(val current: Double, val previous: Double)
 
 /**
  * Slot del delta con altura adaptada SIEMPRE ocupado: chip de flecha de tendencia
  * (subida/bajada) con la diferencia cuando hay valor previo distinto, o ficha fantasma ("—") neutra con las
  * MISMAS medidas cuando no hay dato con qué comparar. Nunca queda un hueco.
  * La animación solo corre durante la transición: en reposo el chip es
- * estático (cero costo continuo).
+ * estático (cero costo continuo). El saliente conserva sus propios valores
+ * ([Delta]) para no pintar un delta falso mientras se desvanece.
  */
 @Composable
 private fun DeltaSlot(
@@ -622,14 +933,17 @@ private fun DeltaSlot(
     slotHeight: Dp,
     fontSize: Float
 ) {
+    val targetDelta = previous
+        ?.takeIf { !DolarRepository.sameRate(it, current) }
+        ?.let { Delta(current, it) }
     Box(
         modifier = Modifier.height(slotHeight),
         contentAlignment = Alignment.Center
     ) {
         AnimatedContent(
-            targetState = previous != null && !DolarRepository.sameRate(previous, current),
+            targetState = targetDelta,
             transitionSpec = {
-                if (targetState) {
+                if (targetState != null) {
                     // Neutro → valor: POP de entrada (0.55 → 1 con rebote
                     // contenido de PopSpring), el mismo peso del resto de la app.
                     (fadeIn(tween(180)) + scaleIn(
@@ -643,12 +957,13 @@ private fun DeltaSlot(
                         (fadeOut(tween(150)) + scaleOut(targetScale = 0.9f, animationSpec = tween(150)))
                 }
             },
+            contentKey = { it != null },
             label = "DeltaSlot"
-        ) { hasDelta ->
-            if (hasDelta) {
+        ) { delta ->
+            if (delta != null) {
                 DeltaChip(
-                    current = current,
-                    previous = previous ?: current,
+                    current = delta.current,
+                    previous = delta.previous,
                     fontSize = fontSize
                 )
             } else {
@@ -689,7 +1004,12 @@ private fun DeltaChip(current: Double, previous: Double, fontSize: Float) {
             )
             Spacer(Modifier.width(4.dp))
             Text(
-                text = "$sign${Format.number(abs(delta))} Bs",
+                text = stringResource(
+                    R.string.delta_value_format,
+                    sign,
+                    Format.number(abs(delta)),
+                    stringResource(R.string.currency_bs_suffix)
+                ),
                 color = color,
                 fontSize = fontSize.boundedSp(1f),
                 fontWeight = FontWeight.Bold,
@@ -714,7 +1034,7 @@ private fun GhostDeltaChip(fontSize: Float) {
             .border(1.dp, colors.muted.copy(alpha = 0.16f), RoundedCornerShape(16.dp))
     ) {
         Text(
-            text = "—",
+            text = stringResource(R.string.symbol_dash),
             color = colors.muted,
             fontSize = fontSize.boundedSp(1f),
             fontWeight = FontWeight.Bold,
@@ -767,14 +1087,20 @@ private fun RollingNumber(
 
 @Composable
 private fun RollingCharSlot(char: Char?, direction: Float, fontSize: Float, color: Color) {
-    val em = fontSize.dp
-    // Ancho fijo por slot (dígitos ~0.60em, separadores ~0.30em, vacío 0dp):
-    // los dígitos no se desplazan horizontalmente al cambiar y el número queda
-    // centrado aunque cambie la cantidad de caracteres.
+    // Tamaño renderizado real de boundedSp(1f): fontSize × min(fontScale,1).
+    // Con letra reducida el hueco debe encogerse igual que el glifo para no
+    // dejar aire de más.
+    val renderedEm = (fontSize * LocalDensity.current.fontScale
+        .coerceAtMost(1f)).dp
+    // Ancho fijo por slot con los avances REALES de Poppins Bold: dígitos
+    // 0.68em (avance máximo 0.677em del "4"; tinta máxima 0.638em) y
+    // separadores 0.31em (avance máximo 0.287em de la coma). El clipToBounds
+    // horizontal nunca recorta el glifo; los dígitos no se desplazan al cambiar
+    // y el número queda centrado aunque cambie la cantidad de caracteres.
     val slotWidth = when (char) {
         null -> 0.dp
-        '.', ',' -> em * 0.30f
-        else -> em * 0.60f
+        '.', ',' -> renderedEm * 0.31f
+        else -> renderedEm * 0.68f
     }
 
     Box(
@@ -807,6 +1133,9 @@ private fun RollingCharSlot(char: Char?, direction: Float, fontSize: Float, colo
                 text = (ch ?: ' ').toString(),
                 fontSize = fontSize.boundedSp(1f),
                 fontWeight = FontWeight.Bold,
+                // Sin separación extra: el avance del glifo (≤0.677em) cabe
+                // exacto en el hueco de 0.68em y el recorte horizontal es nulo.
+                letterSpacing = 0.sp,
                 color = if (ch != null) color else Color.Transparent,
                 maxLines = 1
             )

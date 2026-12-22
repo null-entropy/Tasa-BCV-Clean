@@ -1,6 +1,7 @@
 package com.tasabcv.app
 
 import android.content.Context
+import android.os.SystemClock
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
@@ -42,40 +43,87 @@ class DolarRepository(context: Context) {
         buildUserAgent(appContext)
     }
 
-    fun fetchRate(currency: String): DolarResult {
+    /**
+     * Obtiene SOLO la tasa vigente de la moneda y la persiste de inmediato.
+     * Si la fecha publicada coincide con la guardada y hay un previous válido
+     * en caché, se conserva sin red; si la fecha cambió (o no hay previous) se
+     * guarda la tasa nueva SIN previous (se elimina la clave vieja) para no
+     * heredar otra fecha. El histórico se busca después en segundo plano con
+     * [fetchPreviousRate] + [applyPreviousIfCurrent].
+     */
+    fun fetchCurrentRate(currency: String): DolarResult {
         val endpoint = if (currency == "EUR") ENDPOINT_DOLARAPI_EUR else ENDPOINT_DOLARAPI_USD
         val rate = fetchDolarApi(endpoint)
         if (rate != null) {
-            // Tasa anterior del PROVEEDOR (día publicado inmediatamente antes).
-            // Si la fecha publicada vigente coincide con la que ya teníamos
-            // guardada y ya existe una tasa anterior válida en caché, se
-            // reutiliza directo sin repetir consultas al historial.
-            val newDatePrefix = rate.fechaActualizacion.take(10)
-            val cachedDatePrefix = prefs.getString(keyFecha(currency), null)?.take(10)
-            val cachedPrevious = readDouble(keyPrevious(currency))?.takeIf { isSane(it) }
-            val previous = if (
-                newDatePrefix.length == 10 &&
-                newDatePrefix == cachedDatePrefix &&
-                cachedPrevious != null
-            ) {
-                cachedPrevious
-            } else {
-                fetchPrevious(currency, rate.fechaActualizacion) ?: cachedPrevious
+            val saved = synchronized(cacheLock) {
+                val newDatePrefix = rate.fechaActualizacion.take(10)
+                val cachedDatePrefix = prefs.getString(keyFecha(currency), null)?.take(10)
+                val cachedPrevious = readDouble(keyPrevious(currency))?.takeIf { isSane(it) }
+                val samePublishedDate =
+                    newDatePrefix.length == 10 && newDatePrefix == cachedDatePrefix
+                val previous = if (samePublishedDate && cachedPrevious != null) {
+                    cachedPrevious
+                } else {
+                    null
+                }
+                // saveCache devuelve la tasa RESUELTA: cero relecturas de
+                // caché tras un fetch exitoso.
+                saveCache(currency, rate.copy(previousPromedio = previous))
             }
-            // saveCache devuelve la tasa RESUELTA: cero relecturas de caché tras
-            // un fetch exitoso.
-            return DolarResult.Success(saveCache(currency, rate.copy(previousPromedio = previous)))
+            return DolarResult.Success(saved)
         }
-        return DolarResult.Error(ERROR_MESSAGE, getCachedRate(currency))
+        return DolarResult.Error(
+            appContext.getString(R.string.repository_offline_error),
+            getCachedRate(currency)
+        )
     }
 
-    fun getCachedRate(currency: String): DolarRate? {
-        val promedio = readDouble(keyPromedio(currency)) ?: return null
-        if (!isSane(promedio)) return null
-        val fecha = prefs.getString(keyFecha(currency), "") ?: ""
+    /**
+     * Tasa del día publicado inmediatamente antes (historial diario), con tope
+     * TOTAL de espera [PREV_TOTAL_BUDGET_MS] para todo el retroceso. Devuelve
+     * null si no se pudo obtener (el chip queda «—» y se reintentará).
+     */
+    fun fetchPreviousRate(currency: String, fechaActualizacion: String): Double? {
+        // Reloj monótono: un atraso del reloj de pared no alarga la espera.
+        val deadline = SystemClock.elapsedRealtime() + PREV_TOTAL_BUDGET_MS
+        return fetchPrevious(currency, fechaActualizacion, deadline)
+    }
+
+    /**
+     * Persiste el previous SOLO si la tasa/fecha vigente en caché sigue siendo
+     * exactamente la que originó la búsqueda (así un resultado viejo nunca
+     * pisa una tasa más nueva). Devuelve la tasa actualizada o null si ya no
+     * aplica.
+     */
+    fun applyPreviousIfCurrent(
+        currency: String,
+        fechaEsperada: String,
+        promedioEsperado: Double,
+        previous: Double
+    ): DolarRate? = synchronized(cacheLock) {
+        if (!isSane(previous)) return null
+        val currentPromedio = readDouble(keyPromedio(currency)) ?: return null
+        val currentFecha = prefs.getString(keyFecha(currency), null) ?: return null
+        if (currentFecha != fechaEsperada ||
+            !sameRate(currentPromedio, promedioEsperado)
+        ) {
+            return null
+        }
         val fuente = prefs.getString(keyFuente(currency), FUENTE) ?: FUENTE
-        val previousPromedio = readDouble(keyPrevious(currency))
-        return DolarRate(promedio, fecha, fuente, previousPromedio)
+        prefs.edit().putString(keyPrevious(currency), previous.toString()).apply()
+        DolarRate(currentPromedio, currentFecha, fuente, previous)
+    }
+
+    fun getCachedRate(currency: String): DolarRate? = synchronized(cacheLock) {
+        val promedio = readDouble(keyPromedio(currency))
+        if (promedio == null || !isSane(promedio)) {
+            null
+        } else {
+            val fecha = prefs.getString(keyFecha(currency), "") ?: ""
+            val fuente = prefs.getString(keyFuente(currency), FUENTE) ?: FUENTE
+            val previousPromedio = readDouble(keyPrevious(currency))?.takeIf { isSane(it) }
+            DolarRate(promedio, fecha, fuente, previousPromedio)
+        }
     }
 
     /** Marca temporal (ms) del último fetch exitoso de una moneda; 0 si nunca. */
@@ -83,8 +131,9 @@ class DolarRepository(context: Context) {
         prefs.getLong(keyCacheTime(currency), 0L)
 
     /** El menor `cache_time` entre USD y EUR; 0 si alguna moneda aún no tiene caché. */
-    fun getLastSuccessfulFetchMillis(): Long =
+    fun getLastSuccessfulFetchMillis(): Long = synchronized(cacheLock) {
         minOf(getCacheTimeMillis("USD"), getCacheTimeMillis("EUR"))
+    }
 
     /**
      * Tasa vigente: body mínimo (~200 bytes) leído directo y parseado con
@@ -110,12 +159,20 @@ class DolarRepository(context: Context) {
      * Tasa del día publicado inmediatamente ANTES del vigente. El BCV no
      * publica fines de semana ni feriados (esos días la fuente responde 404):
      * se retrocede día a día, saltando sábados y domingos, hasta encontrar el
-     * valor. Máximo [MAX_PREV_LOOKBACK] días HÁBILES consultados y espera corta
-     * ([PREV_TIMEOUT_MS]) por intento. Cualquier problema distinto de "ese día
-     * no hay publicación" corta el retroceso al instante: el llamador usa la
-     * última comparación guardada. Respuestas diminutas (~100 bytes).
+     * valor. Máximo [MAX_PREV_LOOKBACK] días HÁBILES consultados, con un tope
+     * TOTAL de [PREV_TOTAL_BUDGET_MS] para todo el retroceso: cada intento
+     * reparte el tiempo restante dejando la mitad para conectar y la otra
+     * mitad para leer (connectTimeout y readTimeout iguales, hasta ~2,25 s por
+     * fase). Cualquier problema distinto de "ese día no hay
+     * publicación" corta el retroceso al instante y devuelve null: el llamador
+     * deja la variación vacía (nunca hereda la de otra fecha) y el siguiente
+     * refresco lo reintenta. Respuestas diminutas (~100 bytes).
      */
-    private fun fetchPrevious(currency: String, fechaActualizacion: String): Double? {
+    private fun fetchPrevious(
+        currency: String,
+        fechaActualizacion: String,
+        deadlineMs: Long
+    ): Double? {
         val (anio, mes, dia) = parseFechaDia(fechaActualizacion) ?: return null
         val calendar = Calendar.getInstance().apply {
             clear()
@@ -129,17 +186,24 @@ class DolarRepository(context: Context) {
                 Calendar.SATURDAY, Calendar.SUNDAY -> continue // el BCV no publica
             }
             consultas++
+            val remainingMs = deadlineMs - SystemClock.elapsedRealtime()
+            if (remainingMs <= 0L) return null
+            // Conectar y leer comparten el presupuesto restante: cada intento
+            // reserva la mitad del tiempo restante para conectar y la otra
+            // mitad para leer (el tope total es 4,5 s, nunca 3 s por fase).
+            val attemptTimeoutMs = (remainingMs / 2L).coerceAtLeast(1L).toInt()
             val fecha = String.format(
                 Locale.US, "%04d/%02d/%02d",
                 calendar.get(Calendar.YEAR),
                 calendar.get(Calendar.MONTH) + 1,
                 calendar.get(Calendar.DAY_OF_MONTH)
             )
-            val respuesta = descargarJson("$base/$fecha", PREV_TIMEOUT_MS)
+            val respuesta = descargarJson("$base/$fecha", attemptTimeoutMs)
             when {
                 // Día sin publicación (fin de semana largo / feriado): seguir retrocediendo.
                 respuesta.codigo == HttpURLConnection.HTTP_NOT_FOUND -> continue
-                // Problema real de la fuente: parar ya y usar lo guardado.
+                // Problema real de la fuente: parar ya y devolver null (el
+                // llamador deja la variación vacía; no se hereda otra fecha).
                 respuesta.codigo != HttpURLConnection.HTTP_OK -> return null
                 else -> {
                     val value = try {
@@ -156,17 +220,10 @@ class DolarRepository(context: Context) {
 
     /**
      * "AAAA-MM-DD" (prefijo ISO) a sus tres partes numéricas; null si no es una
-     * fecha válida. Sin `java.time` (minSdk 24 sin desugaring).
+     * fecha válida del calendario. Comparte la validación con [Format].
      */
-    private fun parseFechaDia(iso: String): Triple<Int, Int, Int>? {
-        val fecha = iso.take(10)
-        if (fecha.length != 10 || fecha[4] != '-' || fecha[7] != '-') return null
-        val anio = fecha.substring(0, 4).toIntOrNull() ?: return null
-        val mes = fecha.substring(5, 7).toIntOrNull() ?: return null
-        val dia = fecha.substring(8, 10).toIntOrNull() ?: return null
-        if (anio < 2000 || mes !in 1..12 || dia !in 1..31) return null
-        return Triple(anio, mes, dia)
-    }
+    private fun parseFechaDia(iso: String): Triple<Int, Int, Int>? =
+        Format.parseFechaDia(iso)?.takeIf { it.first >= 2000 }
 
     /** GET simple a la fuente: body leído directo y parseado con [JSONObject]. */
     private fun descargarJson(url: String, timeoutMs: Int): RespuestaHttp {
@@ -194,9 +251,10 @@ class DolarRepository(context: Context) {
     /**
      * Persiste la tasa vigente y la comparación del delta (valor anterior) para
      * el uso SIN internet, y devuelve la misma tasa resuelta: cero relecturas
-     * de caché tras un fetch exitoso. El anterior se guarda SIEMPRE que exista
-     * (traído del proveedor o heredado como respaldo): así el indicador de
-     * variación sigue funcionando aunque la app se use sin conexión.
+     * de caché tras un fetch exitoso. El anterior se guarda cuando existe; si
+     * no existe (historial no disponible para una fecha nueva) se ELIMINA la
+     * clave para no dejar un valor de otra fecha y que el chip muestre "—"
+     * hasta el siguiente refresco, que reintentará el historial.
      */
     private fun saveCache(currency: String, rate: DolarRate): DolarRate {
         val editor = prefs.edit()
@@ -204,7 +262,12 @@ class DolarRepository(context: Context) {
             .putString(keyFecha(currency), rate.fechaActualizacion)
             .putString(keyFuente(currency), rate.fuente)
             .putLong(keyCacheTime(currency), System.currentTimeMillis())
-        rate.previousPromedio?.let { editor.putString(keyPrevious(currency), it.toString()) }
+        val previous = rate.previousPromedio
+        if (previous != null) {
+            editor.putString(keyPrevious(currency), previous.toString())
+        } else {
+            editor.remove(keyPrevious(currency))
+        }
         editor.apply()
         return rate
     }
@@ -243,13 +306,17 @@ class DolarRepository(context: Context) {
         const val FUENTE = "dolarapi.com"
         private const val TIMEOUT_MS = 6000
 
-        /** Espera corta por consulta diaria del historial: nunca congelar la app. */
-        private const val PREV_TIMEOUT_MS = 3000
+        /**
+         * Candado único de proceso para la caché: lo comparten la app y el
+         * widget (que crea su propio repositorio), sin tocar la red.
+         */
+        private val cacheLock = Any()
+
+        /** Tope TOTAL para todo el retroceso del histórico (≈4,5 s). */
+        private const val PREV_TOTAL_BUDGET_MS = 4500L
 
         /** Máximo de días HÁBILES consultados al buscar la tasa anterior. */
         private const val MAX_PREV_LOOKBACK = 5
-
-        private const val ERROR_MESSAGE = "No se pudo conectar con la fuente de tasas."
 
         /** Marca de identificación de la app ante el proveedor (con versión real). */
         internal fun buildUserAgent(context: Context): String {

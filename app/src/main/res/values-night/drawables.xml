@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Vista previa / initialLayout del widget en modo oscuro: reutiliza los
+         shapes existentes (no crea fondos nuevos). -->
+    <item name="widget_preview_background" type="drawable">@drawable/widget_background</item>
+    <item name="widget_preview_chip" type="drawable">@drawable/widget_currency_chip</item>
+</resources>

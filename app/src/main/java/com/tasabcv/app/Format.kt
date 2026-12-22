@@ -41,23 +41,38 @@ object Format {
 
     /**
      * Formatea una fecha ISO (con o sin hora/offset) a "dd/MM/yyyy".
-     * Extrae yyyy-MM-dd del prefijo sin usar java.time (API 24+ seguro).
+     * Extrae y valida `yyyy-MM-dd` del prefijo sin usar java.time (API 24+
+     * seguro): dígitos, separadores, mes 1..12 y día real del mes (bisiesto
+     * incluido). [unavailable] es el texto localizado si falta o no es válida.
      */
-    fun fecha(iso: String): String {
-        if (iso.isBlank()) return "Fecha no disponible"
-        val datePart = iso.take(10)
-        if (datePart.length == 10 &&
-            datePart[4] == '-' &&
-            datePart[7] == '-' &&
-            datePart.substring(0, 4).all { it.isDigit() } &&
-            datePart.substring(5, 7).all { it.isDigit() } &&
-            datePart.substring(8, 10).all { it.isDigit() }
-        ) {
-            val y = datePart.substring(0, 4)
-            val m = datePart.substring(5, 7)
-            val d = datePart.substring(8, 10)
-            return "$d/$m/$y"
+    fun fecha(iso: String, unavailable: String): String {
+        if (iso.isBlank()) return unavailable
+        val (anio, mes, dia) = parseFechaDia(iso) ?: return unavailable
+        return String.format(Locale.US, "%02d/%02d/%04d", dia, mes, anio)
+    }
+
+    /**
+     * Extrae y valida una fecha `yyyy-MM-dd` del prefijo de [iso] (AAAA-MM-DD,
+     * mes 1..12 y día válido del mes, años bisiestos incluidos). Devuelve
+     * (año, mes, día) o null. Sin `java.time` (minSdk 24).
+     */
+    internal fun parseFechaDia(iso: String): Triple<Int, Int, Int>? {
+        val fecha = iso.take(10)
+        if (fecha.length != 10 || fecha[4] != '-' || fecha[7] != '-') return null
+        for (i in 0 until 10) {
+            if (i == 4 || i == 7) continue
+            if (!fecha[i].isDigit()) return null
         }
-        return datePart.ifBlank { "Fecha no disponible" }
+        val anio = fecha.substring(0, 4).toIntOrNull() ?: return null
+        val mes = fecha.substring(5, 7).toIntOrNull() ?: return null
+        val dia = fecha.substring(8, 10).toIntOrNull() ?: return null
+        if (anio !in 1..9999 || mes !in 1..12) return null
+        val daysInMonth = when (mes) {
+            1, 3, 5, 7, 8, 10, 12 -> 31
+            4, 6, 9, 11 -> 30
+            else -> if ((anio % 4 == 0 && anio % 100 != 0) || anio % 400 == 0) 29 else 28
+        }
+        if (dia !in 1..daysInMonth) return null
+        return Triple(anio, mes, dia)
     }
 }

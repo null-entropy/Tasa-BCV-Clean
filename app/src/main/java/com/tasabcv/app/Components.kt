@@ -5,9 +5,10 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.SpringSpec
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
@@ -35,6 +36,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
@@ -64,10 +66,16 @@ import kotlin.math.roundToInt
  *
  * @param pressedScale escala mínima del pulso (0.94f por defecto).
  * @param springSpec muelle compartido; siempre [MotionSpring].
+ * @param enabled si es false el toque y la acción de accesibilidad no responden.
+ * @param role rol semántico opcional (p. ej. [Role.Button]).
+ * @param onClickLabel etiqueta opcional de la acción para el lector de pantalla.
  */
 fun Modifier.pulseClick(
     pressedScale: Float = 0.94f,
     springSpec: SpringSpec<Float> = MotionSpring,
+    enabled: Boolean = true,
+    role: Role? = null,
+    onClickLabel: String? = null,
     onClick: () -> Unit
 ): Modifier = composed {
     val haptic = LocalHapticFeedback.current
@@ -82,7 +90,10 @@ fun Modifier.pulseClick(
         }
         .clickable(
             interactionSource = remember { MutableInteractionSource() },
-            indication = null
+            indication = null,
+            enabled = enabled,
+            onClickLabel = onClickLabel,
+            role = role
         ) {
             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
             // Animatable serializa las animaciones: un nuevo pulso cancela el
@@ -94,6 +105,48 @@ fun Modifier.pulseClick(
             }
             currentOnClick()
         }
+}
+
+/**
+ * Variante SELECCIONABLE del pulso one-shot para pestañas y opciones
+ * (Role.Tab / Role.RadioButton): usa [Modifier.selectable] para que el lector
+ * de pantalla anuncie estado seleccionado y rol, manteniendo exactamente las
+ * mismas garantías del pulso de [pulseClick] (sin estado presionado persistente,
+ * sin recomposiciones durante la animación).
+ */
+fun Modifier.pulseSelectable(
+    selected: Boolean,
+    role: Role,
+    pressedScale: Float = 0.94f,
+    springSpec: SpringSpec<Float> = MotionSpring,
+    enabled: Boolean = true,
+    onClick: () -> Unit
+): Modifier = composed {
+    val haptic = LocalHapticFeedback.current
+    val currentOnClick by rememberUpdatedState(onClick)
+    val pulse = remember { Animatable(1f) }
+    val scope = rememberCoroutineScope()
+
+    this
+        .graphicsLayer {
+            scaleX = pulse.value
+            scaleY = pulse.value
+        }
+        .selectable(
+            selected = selected,
+            interactionSource = remember { MutableInteractionSource() },
+            indication = null,
+            enabled = enabled,
+            role = role,
+            onClick = {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                scope.launch {
+                    pulse.animateTo(pressedScale, springSpec)
+                    pulse.animateTo(1f, springSpec)
+                }
+                currentOnClick()
+            }
+        )
 }
 
 // ---------------------------------------------------------------------------
@@ -125,6 +178,7 @@ fun SlidingSegmentedControl(
     modifier: Modifier = Modifier,
     height: Dp = 56.dp,
     cornerRadius: Dp = height / 2,
+    optionRole: Role = Role.RadioButton,
     content: @Composable (option: String, isSelected: Boolean, contentColor: Color) -> Unit = { text, _, color ->
         Text(
             text = text,
@@ -147,11 +201,11 @@ fun SlidingSegmentedControl(
             // Recorta el indicador a la silueta redondeada (el spring puede
             // empujarlo hacia las esquinas en el overshoot).
             .clip(containerShape)
-            .padding(4.dp)
     ) {
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             val count = options.size.coerceAtLeast(1)
-            val segmentWidth = maxWidth / count
+            val inset = 4.dp
+            val segmentWidth = (maxWidth - inset * 2) / count
             val indicatorShape = RoundedCornerShape((cornerRadius - 4.dp).coerceAtLeast(0.dp))
 
             // Fracción 0..(count-1) animada; el indicador desliza con el
@@ -162,28 +216,35 @@ fun SlidingSegmentedControl(
                 label = "SegmentIndicator"
             )
 
-            // Píldora elevada que se desliza: degradado + bisel + sombra.
+            // Píldora elevada que se desliza: degradado + bisel + sombra,
+            // con inset visual de 4dp arriba/abajo/laterales.
             Box(
                 modifier = Modifier
-                    .fillMaxHeight()
-                    .width(segmentWidth)
                     .offset {
                         IntOffset(
-                            x = (segmentWidth.toPx() * fraction).roundToInt(),
-                            y = 0
+                            x = inset.roundToPx() + (segmentWidth.toPx() * fraction).roundToInt(),
+                            y = inset.roundToPx()
                         )
                     }
+                    .width(segmentWidth)
+                    .height(height - inset * 2)
                     .glassRaised(colors, indicatorShape, elevation = 6.dp)
             )
 
-            // Etiquetas por encima del indicador.
-            Row(modifier = Modifier.fillMaxSize()) {
+            // Etiquetas por encima del indicador. La zona táctil ocupa TODA
+            // la altura del control (≥48dp): el inset de 4dp es solo visual.
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = inset)
+                    .selectableGroup()
+            ) {
                 options.forEachIndexed { index, text ->
                     val isSelected = index == selectedIndex
 
                     val contentColor by animateColorAsState(
                         targetValue = if (isSelected) colors.accent else colors.muted,
-                        animationSpec = tween(200),
+                        animationSpec = MotionSpringColor,
                         label = "SegmentText"
                     )
 
@@ -191,7 +252,9 @@ fun SlidingSegmentedControl(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight()
-                            .pulseClick { onOptionSelected(index) },
+                            .pulseSelectable(selected = isSelected, role = optionRole) {
+                                onOptionSelected(index)
+                            },
                         contentAlignment = Alignment.Center
                     ) {
                         content(text, isSelected, contentColor)
@@ -227,8 +290,10 @@ fun FloatingSegmentedButton(
 
 // ---------------------------------------------------------------------------
 // Marco y escala responsiva compartidos por las 3 pestañas (Ajustes, Tasas y
-// Calculadora): cero desplazamiento, márgenes exteriores idénticos y textos
-// acotados al alto real disponible (nunca se desbordan con letra grande).
+// Calculadora): cero scroll en tamaños normales (con desplazamiento vertical
+// de seguridad cuando el alto real no alcanza), márgenes exteriores idénticos
+// y textos acotados al alto real disponible (nunca se desbordan con letra
+// grande).
 // ---------------------------------------------------------------------------
 
 /** Ancho máximo del contenido en pantallas anchas para evitar estiramiento. */
@@ -264,6 +329,42 @@ fun screenSectionGap(maxHeight: Dp): Dp = when {
     maxHeight < 500.dp -> 12.dp
     maxHeight < 580.dp -> 16.dp
     else -> ScreenVerticalGap
+}
+
+/**
+ * Cota superior conservadora de ancho por carácter (em) de Poppins para
+ * textos de una línea (0,62 em; la ficha de actualización usa 0,57 em).
+ */
+private const val SingleLineCharEm = 0.62f
+
+/**
+ * Tamaño base puro para un texto de UNA línea que debe caber en
+ * [availableWidthDp]: conserva [base] y solo reduce lo necesario si el texto no
+ * cabe. Usa [charEm] como cota conservadora del glifo; si el texto hereda la
+ * separación de bodyLarge ([inheritedLetterSpacing] = true), la descuenta del
+ * ancho disponible. [minBase] es un suelo de seguridad bajo (los mínimos
+ * legibles de 12sp se conservan por ancho desde 320dp; por debajo solo se
+ * garantiza no recortar). Devuelve el tamaño base para usar con boundedSp.
+ */
+internal fun fittedSingleLineBase(
+    base: Float,
+    maxFontScale: Float,
+    fontScale: Float,
+    textLength: Int,
+    availableWidthDp: Float,
+    inheritedLetterSpacing: Boolean = true,
+    minBase: Float = 5f,
+    charEm: Float = SingleLineCharEm,
+    horizontalMarginDp: Float = 4f
+): Float {
+    val effectiveScale = fontScale
+        .coerceAtLeast(0.85f)
+        .coerceAtMost(maxFontScale.coerceAtLeast(1f))
+    val chars = textLength.coerceAtLeast(1)
+    val letterSpacingDp = if (inheritedLetterSpacing) chars * 0.5f * fontScale else 0f
+    val glyphWidthDp = (availableWidthDp - horizontalMarginDp - letterSpacingDp).coerceAtLeast(1f)
+    val maxRendered = glyphWidthDp / (chars * charEm.coerceAtLeast(0.1f))
+    return minOf(base, maxRendered / effectiveScale).coerceAtLeast(minBase)
 }
 
 /**

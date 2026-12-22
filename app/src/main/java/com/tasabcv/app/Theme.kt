@@ -9,6 +9,9 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.SpringSpec
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.text.selection.LocalTextSelectionColors
+import androidx.compose.foundation.text.selection.TextSelectionColors
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
@@ -25,6 +28,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.TextUnit
 import androidx.core.view.WindowCompat
 
 // ---------------------------------------------------------------------------
@@ -87,11 +91,11 @@ val LightAppColors = AppColors(
     shadow = Color(0x738E95A5),
     accent = Color(0xFF1B1C20),
     onSurface = Color(0xFF17181B),
-    muted = Color(0xFF6E7278),
+    muted = Color(0xFF5C6066),
     divider = Color(0x1417181B),
-    error = Color(0xFFE5484D),
-    deltaUp = Color(0xFFF87171),
-    deltaDown = Color(0xFF34D399),
+    error = Color(0xFF991B1B),
+    deltaUp = Color(0xFFB91C1C),
+    deltaDown = Color(0xFF065F46),
     isDark = false
 )
 
@@ -112,8 +116,8 @@ val DarkAppColors = AppColors(
     muted = Color(0xFF9CA0A8),
     divider = Color(0x14FFFFFF),
     error = Color(0xFFF87171),
-    deltaUp = Color(0xFFDC2626),
-    deltaDown = Color(0xFF059669),
+    deltaUp = Color(0xFFF87171),
+    deltaDown = Color(0xFF34D399),
     isDark = true
 )
 
@@ -133,13 +137,13 @@ val AzulLightColors = AppColors(
     insetBevelLight = Color(0xFFEAF2FF),
     insetBevelDark = Color(0xFF86A6DA),
     shadow = Color(0x73527BB8),
-    accent = Color(0xFF1D4ED8),
+    accent = Color(0xFF1E40AF),
     onSurface = Color(0xFF0A1226),
     muted = Color(0xFF3E4F72),
     divider = Color(0x140A1226),
-    error = Color(0xFFE5484D),
-    deltaUp = Color(0xFFF87171),
-    deltaDown = Color(0xFF34D399),
+    error = Color(0xFF991B1B),
+    deltaUp = Color(0xFF991B1B),
+    deltaDown = Color(0xFF065F46),
     isDark = false
 )
 
@@ -155,13 +159,13 @@ val AzulDarkColors = AppColors(
     insetBevelLight = Color(0xFF2E4675),
     insetBevelDark = Color(0xFF090F1D),
     shadow = Color(0xBF050B18),
-    accent = Color(0xFF7CB0FF),
+    accent = Color(0xFF93C5FD),
     onSurface = Color(0xFFF2F6FF),
-    muted = Color(0xFF9AB0D6),
+    muted = Color(0xFFA6BBE0),
     divider = Color(0x14FFFFFF),
-    error = Color(0xFFF87171),
-    deltaUp = Color(0xFFDC2626),
-    deltaDown = Color(0xFF059669),
+    error = Color(0xFFFCA5A5),
+    deltaUp = Color(0xFFFCA5A5),
+    deltaDown = Color(0xFF34D399),
     isDark = true
 )
 
@@ -181,13 +185,13 @@ val VerdeLightColors = AppColors(
     insetBevelLight = Color(0xFFE6F6EE),
     insetBevelDark = Color(0xFF7CB599),
     shadow = Color(0x734B8E70),
-    accent = Color(0xFF0B7A4B),
+    accent = Color(0xFF075E3A),
     onSurface = Color(0xFF071A0F),
     muted = Color(0xFF3A5B4E),
     divider = Color(0x14071A0F),
-    error = Color(0xFFE5484D),
-    deltaUp = Color(0xFFF87171),
-    deltaDown = Color(0xFF34D399),
+    error = Color(0xFF991B1B),
+    deltaUp = Color(0xFF991B1B),
+    deltaDown = Color(0xFF065F46),
     isDark = false
 )
 
@@ -207,9 +211,9 @@ val VerdeDarkColors = AppColors(
     onSurface = Color(0xFFF0FAF4),
     muted = Color(0xFF97BDA9),
     divider = Color(0x14FFFFFF),
-    error = Color(0xFFF87171),
-    deltaUp = Color(0xFFDC2626),
-    deltaDown = Color(0xFF059669),
+    error = Color(0xFFFCA5A5),
+    deltaUp = Color(0xFFFCA5A5),
+    deltaDown = Color(0xFF34D399),
     isDark = true
 )
 
@@ -229,13 +233,13 @@ val RosadoLightColors = AppColors(
     insetBevelLight = Color(0xFFFBEAF3),
     insetBevelDark = Color(0xFFC48EAA),
     shadow = Color(0x739E6384),
-    accent = Color(0xFFBE185D),
+    accent = Color(0xFF9D174D),
     onSurface = Color(0xFF220B14),
-    muted = Color(0xFF6C4C5F),
+    muted = Color(0xFF614458),
     divider = Color(0x14220B14),
-    error = Color(0xFFE5484D),
-    deltaUp = Color(0xFFF87171),
-    deltaDown = Color(0xFF34D399),
+    error = Color(0xFF991B1B),
+    deltaUp = Color(0xFF991B1B),
+    deltaDown = Color(0xFF065F46),
     isDark = false
 )
 
@@ -255,9 +259,9 @@ val RosadoDarkColors = AppColors(
     onSurface = Color(0xFFFDF4F9),
     muted = Color(0xFFBC9CAE),
     divider = Color(0x14FFFFFF),
-    error = Color(0xFFF87171),
-    deltaUp = Color(0xFFDC2626),
-    deltaDown = Color(0xFF059669),
+    error = Color(0xFFFCA5A5),
+    deltaUp = Color(0xFFFCA5A5),
+    deltaDown = Color(0xFF34D399),
     isDark = true
 )
 
@@ -281,7 +285,7 @@ object ThemeStore {
     var variant: ThemeVariant by mutableStateOf(ThemeVariant.SISTEMA)
         private set
 
-    /** Se llama UNA vez en MainActivity.onCreate: carga la variante persistida. */
+    /** Se llama en MainActivity.onCreate y en DolarWidgetProvider.buildViews: carga la variante persistida. */
     fun load(context: Context) {
         if (prefs == null) {
             prefs = context.getSharedPreferences(DolarRepository.PREFS_NAME, Context.MODE_PRIVATE)
@@ -362,7 +366,7 @@ object ThemeStore {
 }
 
 /** Muelle de color compartido: mismas físicas que MotionSpring (§10). */
-private val MotionSpringColor: SpringSpec<Color> = spring(dampingRatio = 0.9f, stiffness = 350f)
+internal val MotionSpringColor: SpringSpec<Color> = spring(dampingRatio = 0.9f, stiffness = 350f)
 
 /**
  * Paleta animada: CADA color hace la transición hacia el destino con el muelle
@@ -419,15 +423,15 @@ private val LightColors = lightColorScheme(
     onPrimary = Color.White,
     primaryContainer = Color(0xFFE7E8EC),
     onPrimaryContainer = Color(0xFF17181B),
-    secondary = Color(0xFF6E7278),
+    secondary = Color(0xFF5C6066),
     background = Color(0xFFEFF0F3),
     onBackground = Color(0xFF17181B),
     surface = Color(0xFFF7F8FA),
     onSurface = Color(0xFF17181B),
     surfaceVariant = Color(0xFFE7E8EC),
-    onSurfaceVariant = Color(0xFF6E7278),
+    onSurfaceVariant = Color(0xFF5C6066),
     outline = Color(0xFFD9DBE1),
-    error = Color(0xFFE5484D),
+    error = Color(0xFF991B1B),
     onError = Color.White
 )
 
@@ -455,23 +459,27 @@ val PoppinsFontFamily = FontFamily(
     Font(R.font.poppins_bold, FontWeight.Bold)
 )
 
+// Los estilos NO fijan lineHeight: con Poppins la altura natural de línea
+// (1.4 em) es proporcional al fontSize ya acotado con boundedSp. Heredar el
+// lineHeight de 24.sp de Material (bodyLarge) recortaba las cifras grandes y
+// agrandaba las cajas de los textos pequeños.
 private val AppTypography = Typography().run {
     Typography(
-        displayLarge = displayLarge.copy(fontFamily = PoppinsFontFamily),
-        displayMedium = displayMedium.copy(fontFamily = PoppinsFontFamily),
-        displaySmall = displaySmall.copy(fontFamily = PoppinsFontFamily),
-        headlineLarge = headlineLarge.copy(fontFamily = PoppinsFontFamily),
-        headlineMedium = headlineMedium.copy(fontFamily = PoppinsFontFamily),
-        headlineSmall = headlineSmall.copy(fontFamily = PoppinsFontFamily),
-        titleLarge = titleLarge.copy(fontFamily = PoppinsFontFamily),
-        titleMedium = titleMedium.copy(fontFamily = PoppinsFontFamily),
-        titleSmall = titleSmall.copy(fontFamily = PoppinsFontFamily),
-        bodyLarge = bodyLarge.copy(fontFamily = PoppinsFontFamily),
-        bodyMedium = bodyMedium.copy(fontFamily = PoppinsFontFamily),
-        bodySmall = bodySmall.copy(fontFamily = PoppinsFontFamily),
-        labelLarge = labelLarge.copy(fontFamily = PoppinsFontFamily),
-        labelMedium = labelMedium.copy(fontFamily = PoppinsFontFamily),
-        labelSmall = labelSmall.copy(fontFamily = PoppinsFontFamily)
+        displayLarge = displayLarge.copy(fontFamily = PoppinsFontFamily, lineHeight = TextUnit.Unspecified),
+        displayMedium = displayMedium.copy(fontFamily = PoppinsFontFamily, lineHeight = TextUnit.Unspecified),
+        displaySmall = displaySmall.copy(fontFamily = PoppinsFontFamily, lineHeight = TextUnit.Unspecified),
+        headlineLarge = headlineLarge.copy(fontFamily = PoppinsFontFamily, lineHeight = TextUnit.Unspecified),
+        headlineMedium = headlineMedium.copy(fontFamily = PoppinsFontFamily, lineHeight = TextUnit.Unspecified),
+        headlineSmall = headlineSmall.copy(fontFamily = PoppinsFontFamily, lineHeight = TextUnit.Unspecified),
+        titleLarge = titleLarge.copy(fontFamily = PoppinsFontFamily, lineHeight = TextUnit.Unspecified),
+        titleMedium = titleMedium.copy(fontFamily = PoppinsFontFamily, lineHeight = TextUnit.Unspecified),
+        titleSmall = titleSmall.copy(fontFamily = PoppinsFontFamily, lineHeight = TextUnit.Unspecified),
+        bodyLarge = bodyLarge.copy(fontFamily = PoppinsFontFamily, lineHeight = TextUnit.Unspecified),
+        bodyMedium = bodyMedium.copy(fontFamily = PoppinsFontFamily, lineHeight = TextUnit.Unspecified),
+        bodySmall = bodySmall.copy(fontFamily = PoppinsFontFamily, lineHeight = TextUnit.Unspecified),
+        labelLarge = labelLarge.copy(fontFamily = PoppinsFontFamily, lineHeight = TextUnit.Unspecified),
+        labelMedium = labelMedium.copy(fontFamily = PoppinsFontFamily, lineHeight = TextUnit.Unspecified),
+        labelSmall = labelSmall.copy(fontFamily = PoppinsFontFamily, lineHeight = TextUnit.Unspecified)
     )
 }
 
@@ -500,8 +508,22 @@ fun DolarBCVTheme(
     CompositionLocalProvider(LocalAppColors provides identityColors) {
         MaterialTheme(
             colorScheme = if (darkTheme) DarkColors else LightColors,
-            typography = AppTypography,
-            content = content
-        )
+            typography = AppTypography
+        ) {
+            // LocalTextStyle propio (Poppins, sin lineHeight fijo) DESPUÉS de
+            // MaterialTheme: todo Text sin lineHeight explícito usa la altura
+            // natural proporcional a su fontSize acotado con boundedSp.
+            // La selección de texto de los campos usa el acento de la paleta
+            // activa (no el color primario Grafito de Material).
+            CompositionLocalProvider(
+                LocalTextSelectionColors provides TextSelectionColors(
+                    handleColor = identityColors.accent,
+                    backgroundColor = identityColors.accent.copy(alpha = 0.4f)
+                ),
+                LocalTextStyle provides AppTypography.bodyLarge
+            ) {
+                content()
+            }
+        }
     }
 }

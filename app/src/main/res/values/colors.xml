@@ -1,10 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Splash / ventana de arranque (modo claro) — Grafito claro -->
-    <color name="splash_background">#EFF0F3</color>
+    <!-- Splash / ventana de arranque (modo claro) - Grafito claro
+         (coincide con LightAppColors.backgroundTop = #EAECEF) -->
+    <color name="splash_background">#EAECEF</color>
 
     <!-- Widget — modo claro (Grafito monocromo) -->
     <color name="widget_on_surface">#17181B</color>
     <color name="widget_accent">#1B1C20</color>
-    <color name="widget_muted">#6E7278</color>
+    <color name="widget_muted">#5C6066</color>
 </resources>

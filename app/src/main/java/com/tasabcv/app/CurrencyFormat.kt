@@ -11,6 +11,8 @@ private const val MAX_INT_DIGITS = 12
 
 /**
  * Formato visual venezolano: puntos de miles, coma decimal (máx. 2 dígitos).
+ * Conserva el signo negativo al inicio (el guion se mantiene en la parte
+ * entera y no se agrupa; la coma final queda cubierta por `decPart` vacío).
  */
 object CurrencyVisualTransformation : VisualTransformation {
     override fun filter(text: AnnotatedString): TransformedText {
@@ -30,11 +32,7 @@ object CurrencyVisualTransformation : VisualTransformation {
             intPart
         }
 
-        val formattedText = when {
-            decPart != null -> "$formattedInt,$decPart"
-            original.endsWith(",") -> "$formattedInt,"
-            else -> formattedInt
-        }
+        val formattedText = if (decPart != null) "$formattedInt,$decPart" else formattedInt
 
         val offsetMapping = object : OffsetMapping {
             override fun originalToTransformed(offset: Int): Int {
@@ -94,7 +92,8 @@ fun sanitizeInput(newValue: String): String {
             val decRaw = filtered.substring(commaIndex + 1)
                 .takeWhile { it.isDigit() }
                 .take(2)
-            "$intDigits,$decRaw"
+            val normalizedInt = intDigits.ifEmpty { "0" }
+            "$normalizedInt,$decRaw"
         }
         filtered.count { it == '.' } > 1 -> {
             // Varios puntos sin coma (p. ej. "1.000.000"): son puntos de miles.
