@@ -87,6 +87,26 @@
     <string name="currency_symbol_usd">$</string>
     <string name="currency_symbol_eur">€</string>
     <string name="calc_quick_amount">%1$d %2$s</string>
+    <string name="calc_error_divide_by_zero">No se puede dividir entre 0</string>
+    <string name="calc_symbol_percent">%</string>
+    <string name="calc_symbol_clear">C</string>
+    <string name="calc_symbol_divide">÷</string>
+    <string name="calc_symbol_multiply">×</string>
+    <string name="calc_symbol_minus">−</string>
+    <string name="calc_symbol_plus">+</string>
+    <string name="calc_symbol_equals">=</string>
+    <string name="calc_symbol_comma">,</string>
+    <string name="calc_symbol_double_zero">00</string>
+    <string name="calc_key_percent">Porcentaje</string>
+    <string name="calc_key_clear">Limpiar</string>
+    <string name="calc_key_backspace">Borrar</string>
+    <string name="calc_key_divide">Dividir</string>
+    <string name="calc_key_multiply">Multiplicar</string>
+    <string name="calc_key_minus">Menos</string>
+    <string name="calc_key_plus">Más</string>
+    <string name="calc_key_equals">Igual</string>
+    <string name="calc_key_double_zero">Doble cero</string>
+    <string name="calc_key_comma">Coma decimal</string>
     <string name="delta_value_format">%1$s%2$s %3$s</string>
     <string name="clipboard_copied">Copiado: %1$s %2$s</string>
     <string name="clipboard_clip_label_rate">Tasa %1$s</string>

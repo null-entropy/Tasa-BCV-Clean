@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Tema base: splash alineado al fondo Pizarra; la UI real la pinta Compose. -->
+    <!-- Tema base (día): splash alineado al fondo Pizarra; la UI real la pinta Compose.
+         En modo oscuro lo sustituye values-night/themes.xml. -->
     <style name="Theme.DolarBCV" parent="android:Theme.Material.Light.NoActionBar">
         <item name="android:windowBackground">@color/splash_background</item>
         <item name="android:statusBarColor">@color/splash_background</item>

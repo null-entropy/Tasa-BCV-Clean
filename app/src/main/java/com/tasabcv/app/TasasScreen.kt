@@ -472,6 +472,18 @@ fun CurrencyCard(
             .coerceIn(0.85f, maxTextScale.coerceAtLeast(1f))
         val titleLineHeight = (titleSize * titleScale * 1.4f).dp
         val innerWidthDp = (cardW - cardPadH * 2).value
+        // Título en una línea con autoajuste (AGENTS §6): conserva titleSize
+        // cuando cabe y solo reduce lo justo en anchos muy estrechos o con
+        // letra de sistema grande.
+        val titleBase = fittedSingleLineBase(
+            base = titleSize,
+            maxFontScale = maxTextScale,
+            fontScale = LocalDensity.current.fontScale,
+            textLength = title.length,
+            availableWidthDp = innerWidthDp,
+            inheritedLetterSpacing = true,
+            minBase = 5f
+        )
         val pillTextMaxWidthDp =
             (innerWidthDp - PillPaddingHDp * 2 - PillIconSizeDp - PillIconGapDp).coerceAtLeast(40f)
 
@@ -501,10 +513,11 @@ fun CurrencyCard(
         ) {
             Text(
                 text = title,
-                fontSize = titleSize.boundedSp(maxTextScale),
+                fontSize = titleBase.boundedSp(maxTextScale),
                 fontWeight = FontWeight.SemiBold,
                 color = colors.muted,
-                maxLines = 1
+                maxLines = 1,
+                softWrap = false
             )
             Spacer(Modifier.height(titleGap))
 

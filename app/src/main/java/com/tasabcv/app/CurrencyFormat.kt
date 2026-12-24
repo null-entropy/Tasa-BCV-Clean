@@ -1,131 +1,102 @@
 package com.tasabcv.app
 
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.input.OffsetMapping
-import androidx.compose.ui.text.input.TransformedText
-import androidx.compose.ui.text.input.VisualTransformation
-import java.util.Locale
+/**
+ * Formateo visual puro de la calculadora (sin Compose): agrupa la parte
+ * entera de cada número con puntos de miles y muestra los operadores con
+ * los signos tipográficos `−`, `×`, `÷` y `%`.
+ */
 
-/** Máximo de dígitos enteros aceptados en la calculadora (evita desbordes). */
-private const val MAX_INT_DIGITS = 12
+/** Agrupa una parte entera de solo dígitos con puntos de miles (1.234.567). */
+private fun groupThousands(digits: String): String {
+    if (digits.length <= 3) return digits
+    val firstGroup = digits.length % 3
+    val result = StringBuilder(digits.length + digits.length / 3)
+    var index = 0
+    if (firstGroup > 0) {
+        result.append(digits.substring(0, firstGroup))
+        index = firstGroup
+    }
+    while (index < digits.length) {
+        if (result.isNotEmpty()) result.append('.')
+        result.append(digits.substring(index, index + 3))
+        index += 3
+    }
+    return result.toString()
+}
 
 /**
- * Formato visual venezolano: puntos de miles, coma decimal (máx. 2 dígitos).
- * Conserva el signo negativo al inicio (el guion se mantiene en la parte
- * entera y no se agrupa; la coma final queda cubierta por `decPart` vacío).
+ * Muestra una expresión canónica para el campo activo: agrupa los miles de
+ * CADA número y cambia los operadores ASCII por `+`, `−`, `×`, `÷`, `%`.
+ * La coma decimal y una coma final colgante se conservan tal cual.
  */
-object CurrencyVisualTransformation : VisualTransformation {
-    override fun filter(text: AnnotatedString): TransformedText {
-        val original = text.text
-        if (original.isEmpty()) return TransformedText(text, OffsetMapping.Identity)
-
-        val parts = original.split(",")
-        val intPart = parts[0]
-        val decPart = if (parts.size > 1) parts[1] else null
-
-        val formattedInt = if (intPart.isNotEmpty() && intPart != "-") {
-            val isNegative = intPart.startsWith("-")
-            val absInt = if (isNegative) intPart.substring(1) else intPart
-            val chunked = absInt.reversed().chunked(3).joinToString(".").reversed()
-            if (isNegative) "-$chunked" else chunked
-        } else {
-            intPart
-        }
-
-        val formattedText = if (decPart != null) "$formattedInt,$decPart" else formattedInt
-
-        val offsetMapping = object : OffsetMapping {
-            override fun originalToTransformed(offset: Int): Int {
-                if (offset <= 0) return 0
-                val intPartLength = intPart.length
-                if (offset <= intPartLength) {
-                    val isNegative = intPart.startsWith("-")
-                    val absIntLength = if (isNegative) intPartLength - 1 else intPartLength
-                    val absOffset = if (isNegative) offset - 1 else offset
-                    if (absOffset <= 0) return offset
-
-                    val digitsToRight = absIntLength - absOffset
-                    val totalDots = if (absIntLength > 0) (absIntLength - 1) / 3 else 0
-                    val dotsToRight = digitsToRight / 3
-                    val dotsToLeft = totalDots - dotsToRight
-                    return offset + dotsToLeft
-                } else {
-                    val isNegative = intPart.startsWith("-")
-                    val absIntLength = if (isNegative) intPartLength - 1 else intPartLength
-                    val totalDots = if (absIntLength > 0) (absIntLength - 1) / 3 else 0
-                    return offset + totalDots
+fun formatExpressionForDisplay(expression: String): String {
+    if (expression.isEmpty()) return ""
+    val out = StringBuilder(expression.length + 4)
+    var index = 0
+    while (index < expression.length) {
+        val char = expression[index]
+        when {
+            char.isDigit() -> {
+                val start = index
+                while (index < expression.length && expression[index].isDigit()) index++
+                out.append(groupThousands(expression.substring(start, index)))
+                if (index < expression.length && expression[index] == ',') {
+                    out.append(',')
+                    index++
+                    while (index < expression.length && expression[index].isDigit()) {
+                        out.append(expression[index])
+                        index++
+                    }
                 }
             }
-
-            override fun transformedToOriginal(offset: Int): Int {
-                var originalOffset = 0
-                var currentTransformedOffset = 0
-                for (char in formattedText) {
-                    if (currentTransformedOffset == offset) break
-                    if (char != '.') originalOffset++
-                    currentTransformedOffset++
-                }
-                return originalOffset
+            char == '-' -> {
+                out.append('−')
+                index++
+            }
+            char == '*' -> {
+                out.append('×')
+                index++
+            }
+            char == '/' -> {
+                out.append('÷')
+                index++
+            }
+            else -> {
+                out.append(char)
+                index++
             }
         }
-
-        return TransformedText(AnnotatedString(formattedText), offsetMapping)
     }
+    return out.toString()
 }
 
-fun formatCurrencyDisplay(raw: String): String =
-    CurrencyVisualTransformation.filter(AnnotatedString(raw)).text.text
+/**
+ * Formatea un número canónico (coma decimal, sin puntos de miles) con
+ * agrupación de miles para mostrar o copiar: el derivado llega siempre con
+ * 2 decimales (`3.650,00`); un resultado compacto conserva sus decimales
+ * (`12,5`, `20`). El signo negativo se muestra con `−`.
+ */
+fun formatDerived(raw: String): String = formatNumberForDisplay(raw)
 
-fun sanitizeInput(newValue: String): String {
-    val filtered = newValue.filter { it.isDigit() || it == ',' || it == '.' }
-    if (filtered.isEmpty()) return ""
-
-    // Si contiene coma decimal (p. ej. al pegar "1.000,00" o editar un monto ya
-    // formateado), los puntos anteriores son separadores de miles y se descartan;
-    // cualquier separador extra después de la primera coma se ignora.
-    val standardized = when {
-        filtered.contains(',') -> {
-            val commaIndex = filtered.indexOf(',')
-            val intDigits = filtered.substring(0, commaIndex)
-                .filter { it.isDigit() }
-                .take(MAX_INT_DIGITS)
-            val decRaw = filtered.substring(commaIndex + 1)
-                .takeWhile { it.isDigit() }
-                .take(2)
-            val normalizedInt = intDigits.ifEmpty { "0" }
-            "$normalizedInt,$decRaw"
+/**
+ * Formatea un número canónico con agrupación de miles para mostrar o copiar
+ * (nombre genérico para resultados compactos); [formatDerived] delega en esta
+ * función.
+ */
+fun formatNumberForDisplay(raw: String): String {
+    if (raw.isEmpty()) return ""
+    val negative = raw.startsWith("-")
+    val body = if (negative) raw.substring(1) else raw
+    val commaIndex = body.indexOf(',')
+    val intPart = if (commaIndex >= 0) body.substring(0, commaIndex) else body
+    val decPart = if (commaIndex >= 0) body.substring(commaIndex + 1) else null
+    val grouped = groupThousands(intPart.ifEmpty { "0" })
+    return buildString {
+        if (negative) append('−')
+        append(grouped)
+        if (decPart != null) {
+            append(',')
+            append(decPart)
         }
-        filtered.count { it == '.' } > 1 -> {
-            // Varios puntos sin coma (p. ej. "1.000.000"): son puntos de miles.
-            filtered.filter { it.isDigit() }.take(MAX_INT_DIGITS)
-        }
-        filtered.contains('.') -> {
-            // Un punto con exactamente 3 dígitos detrás y una parte entera de
-            // 1-3 dígitos (distinta de cero) es separador de miles: "1.000" -> 1000.
-            // El resto de puntos sueltos son decimales: "36.50" -> 36,50.
-            // Al teclear, el punto se convierte en coma en el primer carácter.
-            val dotIndex = filtered.indexOf('.')
-            val intDigits = filtered.substring(0, dotIndex)
-                .filter { it.isDigit() }
-                .take(MAX_INT_DIGITS)
-            val decRaw = filtered.substring(dotIndex + 1)
-                .takeWhile { it.isDigit() }
-            val normalizedInt = intDigits.trimStart('0').ifEmpty { "0" }
-            val isThousands = normalizedInt.length in 1..3 &&
-                normalizedInt != "0" &&
-                decRaw.length == 3
-            if (isThousands) {
-                (normalizedInt + decRaw).take(MAX_INT_DIGITS)
-            } else {
-                "$normalizedInt,${decRaw.take(2)}"
-            }
-        }
-        else -> filtered.take(MAX_INT_DIGITS)
     }
-    return standardized
-}
-
-fun formatDoubleToRaw(value: Double): String {
-    val str = String.format(Locale.US, "%.2f", value)
-    return str.replace('.', ',')
 }

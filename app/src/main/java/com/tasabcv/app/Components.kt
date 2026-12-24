@@ -378,6 +378,3 @@ fun Float.boundedSp(maxScale: Float = 1.15f): TextUnit {
     val effectiveScale = fontScale.coerceAtMost(maxScale.coerceAtLeast(1f))
     return ((this * effectiveScale) / fontScale).sp
 }
-
-@Composable
-fun Int.boundedSp(maxScale: Float = 1.15f): TextUnit = toFloat().boundedSp(maxScale)

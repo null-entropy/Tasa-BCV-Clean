@@ -59,8 +59,12 @@ class DolarRepository(context: Context) {
                 val newDatePrefix = rate.fechaActualizacion.take(10)
                 val cachedDatePrefix = prefs.getString(keyFecha(currency), null)?.take(10)
                 val cachedPrevious = readDouble(keyPrevious(currency))?.takeIf { isSane(it) }
-                val samePublishedDate =
-                    newDatePrefix.length == 10 && newDatePrefix == cachedDatePrefix
+                // Ambos prefijos deben ser fechas reales (año >= 2000): una fecha
+                // guardada inválida nunca cuenta como el mismo día publicado.
+                val samePublishedDate = parseFechaDia(newDatePrefix) != null &&
+                    cachedDatePrefix != null &&
+                    parseFechaDia(cachedDatePrefix) != null &&
+                    newDatePrefix == cachedDatePrefix
                 val previous = if (samePublishedDate && cachedPrevious != null) {
                     cachedPrevious
                 } else {
@@ -81,12 +85,18 @@ class DolarRepository(context: Context) {
     /**
      * Tasa del día publicado inmediatamente antes (historial diario), con tope
      * TOTAL de espera [PREV_TOTAL_BUDGET_MS] para todo el retroceso. Devuelve
-     * null si no se pudo obtener (el chip queda «—» y se reintentará).
+     * null si no se pudo obtener (el chip queda «—» y se reintentará) o si
+     * [shouldContinue] deja de ser true (búsqueda cancelada de forma cooperativa).
      */
-    fun fetchPreviousRate(currency: String, fechaActualizacion: String): Double? {
+    fun fetchPreviousRate(
+        currency: String,
+        fechaActualizacion: String,
+        shouldContinue: () -> Boolean = { true }
+    ): Double? {
+        if (!shouldContinue()) return null
         // Reloj monótono: un atraso del reloj de pared no alarga la espera.
         val deadline = SystemClock.elapsedRealtime() + PREV_TOTAL_BUDGET_MS
-        return fetchPrevious(currency, fechaActualizacion, deadline)
+        return fetchPrevious(currency, fechaActualizacion, deadline, shouldContinue)
     }
 
     /**
@@ -127,7 +137,7 @@ class DolarRepository(context: Context) {
     }
 
     /** Marca temporal (ms) del último fetch exitoso de una moneda; 0 si nunca. */
-    fun getCacheTimeMillis(currency: String): Long =
+    private fun getCacheTimeMillis(currency: String): Long =
         prefs.getLong(keyCacheTime(currency), 0L)
 
     /** El menor `cache_time` entre USD y EUR; 0 si alguna moneda aún no tiene caché. */
@@ -137,7 +147,7 @@ class DolarRepository(context: Context) {
 
     /**
      * Tasa vigente: body mínimo (~200 bytes) leído directo y parseado con
-     * [JSONObject], con sanity check incluido.
+     * [JSONObject], con sanity check y fecha publicada válida obligatoria.
      */
     private fun fetchDolarApi(endpoint: String): DolarRate? {
         val json = descargarJson(endpoint, TIMEOUT_MS).json ?: return null
@@ -145,9 +155,13 @@ class DolarRepository(context: Context) {
             if (!json.has("promedio")) return null
             val value = json.getDouble("promedio")
             if (!isSane(value)) return null
+            val fechaActualizacion = json.optString("fechaActualizacion")
+            // Sin `fechaActualizacion` válida (año >= 2000) la respuesta es
+            // inválida: se rechaza y no se persiste nada.
+            if (parseFechaDia(fechaActualizacion) == null) return null
             DolarRate(
                 promedio = value,
-                fechaActualizacion = json.optString("fechaActualizacion"),
+                fechaActualizacion = fechaActualizacion,
                 fuente = FUENTE
             )
         } catch (_: Exception) {
@@ -166,12 +180,15 @@ class DolarRepository(context: Context) {
      * fase). Cualquier problema distinto de "ese día no hay
      * publicación" corta el retroceso al instante y devuelve null: el llamador
      * deja la variación vacía (nunca hereda la de otra fecha) y el siguiente
-     * refresco lo reintenta. Respuestas diminutas (~100 bytes).
+     * refresco lo reintenta. La respuesta debe traer `fecha` válida y del día
+     * solicitado. [shouldContinue] permite cancelar de forma cooperativa entre
+     * intentos y antes de aceptar el resultado. Respuestas diminutas (~100 bytes).
      */
     private fun fetchPrevious(
         currency: String,
         fechaActualizacion: String,
-        deadlineMs: Long
+        deadlineMs: Long,
+        shouldContinue: () -> Boolean
     ): Double? {
         val (anio, mes, dia) = parseFechaDia(fechaActualizacion) ?: return null
         val calendar = Calendar.getInstance().apply {
@@ -181,24 +198,28 @@ class DolarRepository(context: Context) {
         val base = if (currency == "EUR") ENDPOINT_HISTORICO_EUR else ENDPOINT_HISTORICO_USD
         var consultas = 0
         while (consultas < MAX_PREV_LOOKBACK) {
+            // Cancelación cooperativa: si el Job dueño ya no está activo, parar.
+            if (!shouldContinue()) return null
             calendar.add(Calendar.DAY_OF_MONTH, -1)
             when (calendar.get(Calendar.DAY_OF_WEEK)) {
                 Calendar.SATURDAY, Calendar.SUNDAY -> continue // el BCV no publica
             }
             consultas++
+            if (!shouldContinue()) return null
             val remainingMs = deadlineMs - SystemClock.elapsedRealtime()
             if (remainingMs <= 0L) return null
             // Conectar y leer comparten el presupuesto restante: cada intento
             // reserva la mitad del tiempo restante para conectar y la otra
             // mitad para leer (el tope total es 4,5 s, nunca 3 s por fase).
             val attemptTimeoutMs = (remainingMs / 2L).coerceAtLeast(1L).toInt()
-            val fecha = String.format(
-                Locale.US, "%04d/%02d/%02d",
+            val fechaEsperada = String.format(
+                Locale.US, "%04d-%02d-%02d",
                 calendar.get(Calendar.YEAR),
                 calendar.get(Calendar.MONTH) + 1,
                 calendar.get(Calendar.DAY_OF_MONTH)
             )
-            val respuesta = descargarJson("$base/$fecha", attemptTimeoutMs)
+            val rutaFecha = fechaEsperada.replace('-', '/')
+            val respuesta = descargarJson("$base/$rutaFecha", attemptTimeoutMs)
             when {
                 // Día sin publicación (fin de semana largo / feriado): seguir retrocediendo.
                 respuesta.codigo == HttpURLConnection.HTTP_NOT_FOUND -> continue
@@ -207,10 +228,22 @@ class DolarRepository(context: Context) {
                 respuesta.codigo != HttpURLConnection.HTTP_OK -> return null
                 else -> {
                     val value = try {
-                        respuesta.json?.let { if (it.has("promedio")) it.getDouble("promedio") else null }
+                        respuesta.json?.let { body ->
+                            val fechaRespuesta = body.optString("fecha")
+                            // La fecha de la respuesta debe ser válida y coincidir
+                            // con el día pedido; si no, es una respuesta inválida.
+                            val fechaCoincide = parseFechaDia(fechaRespuesta) != null &&
+                                fechaRespuesta.take(10) == fechaEsperada
+                            val promedio =
+                                if (body.has("promedio")) body.getDouble("promedio") else null
+                            if (fechaCoincide) promedio else null
+                        }
                     } catch (_: Exception) {
                         null
                     }
+                    // No aceptar un resultado si la búsqueda fue cancelada mientras
+                    // se esperaba la respuesta de la red.
+                    if (!shouldContinue()) return null
                     return if (value != null && isSane(value)) value else null
                 }
             }

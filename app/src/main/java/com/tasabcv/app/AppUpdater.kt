@@ -41,6 +41,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -49,8 +50,14 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextMeasurer
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -185,6 +192,11 @@ object AppUpdater {
     /** Conexiones activas de descargas del diálogo, por token (se cierran al cancelar). */
     private val dialogConnections = ConcurrentHashMap<Long, HttpURLConnection>()
 
+    /** Archivos temporales de cada intento de descarga, por token (para cancelar solo los suyos). */
+    private val attemptFiles = ConcurrentHashMap<Long, AttemptFiles>()
+
+    private data class AttemptFiles(val partFile: File, val finalFile: File)
+
     /** La actividad está en primer plano (MainActivity.onResume / onPause). */
     private var isAppInForeground = false
 
@@ -197,12 +209,23 @@ object AppUpdater {
         isAppInForeground = true
         if (activeOp != OperationKind.NONE) return
         val appContext = context.applicationContext
-        val pending = readPending(appContext) ?: return
+        val updatesDir = File(appContext.cacheDir, "updates")
+        val pending = readPending(appContext)
+        if (pending == null) {
+            // Sin pendiente ni operación activa ningún archivo de updates/
+            // está en uso: limpia huérfanos (p. ej. el APK que se dejó para el
+            // instalador, ya sin pendiente, al volver a la app).
+            if (canCleanUpdatesDir()) {
+                cleanUpdatesDir(updatesDir, null)
+            }
+            return
+        }
         val apkFile = File(pending.path)
 
         if (!apkFile.exists() || !apkFile.isFile || apkFile.length() <= 0L) {
             clearPending(appContext)
             apkFile.delete()
+            if (canCleanUpdatesDir()) cleanUpdatesDir(updatesDir, null)
             notifyPendingProblem(
                 appContext,
                 ManualUpdateState.PendingMissing,
@@ -215,6 +238,7 @@ object AppUpdater {
         if (!isNewerVersion(installedVersionName(appContext), pending.versionName)) {
             clearPending(appContext)
             apkFile.delete()
+            if (canCleanUpdatesDir()) cleanUpdatesDir(updatesDir, null)
             return
         }
 
@@ -226,6 +250,7 @@ object AppUpdater {
                 // pendiente y se avisa con claridad (ni mudo ni días después).
                 clearPending(appContext)
                 apkFile.delete()
+                if (canCleanUpdatesDir()) cleanUpdatesDir(updatesDir, null)
                 notifyPendingProblem(
                     appContext,
                     ManualUpdateState.PendingPermissionDenied,
@@ -236,6 +261,7 @@ object AppUpdater {
                 if (!openUnknownSourcesSettings(appContext)) {
                     clearPending(appContext)
                     apkFile.delete()
+                    if (canCleanUpdatesDir()) cleanUpdatesDir(updatesDir, null)
                     notifyPendingProblem(
                         appContext,
                         ManualUpdateState.InstallFailed,
@@ -249,7 +275,7 @@ object AppUpdater {
         // Listo para instalar: se limpia el pendiente ANTES de lanzar el
         // instalador para no relanzarlo al volver del instalador.
         clearPending(appContext)
-        cleanUpdatesDir(File(appContext.cacheDir, "updates"), apkFile.absolutePath)
+        cleanUpdatesDir(updatesDir, apkFile.absolutePath)
         if (launchPackageInstaller(appContext, apkFile)) {
             recordLastCheckTime(appContext)
         } else {
@@ -265,6 +291,22 @@ object AppUpdater {
     /** MainActivity.onPause: la app pasa a segundo plano. */
     fun onAppPaused() {
         isAppInForeground = false
+    }
+
+    /**
+     * Permite borrar `updates/` completo solo si no hay pendiente ya resuelto
+     * ni operación/flujo (manual, cartel diario, chequeo diario) que pueda
+     * estar usando sus archivos.
+     */
+    private fun canCleanUpdatesDir(): Boolean {
+        if (activeOp != OperationKind.NONE) return false
+        if (dailyCheckScheduled) return false
+        if (manualState !is ManualUpdateState.Idle) return false
+        if (dailyPromptInfo != null) return false
+        if (dialogDownloadProgress != null || dialogError != null) return false
+        if (dialogDownloadJob != null) return false
+        if (attemptFiles.isNotEmpty()) return false
+        return true
     }
 
     // ---------------------------------------------------------------------
@@ -405,10 +447,13 @@ object AppUpdater {
                     CheckResult.Failed -> settleManual(ManualUpdateState.CheckFailed, token)
                 }
             } catch (e: CancellationException) {
+                cleanupAttemptFiles(token)
                 throw e
             } catch (_: Exception) {
                 manualState = ManualUpdateState.Idle
                 finishOperation(token)
+            } finally {
+                attemptFiles.remove(token)
             }
         }
     }
@@ -471,11 +516,9 @@ object AppUpdater {
                     DownloadResult.VerificationFailed -> settleDialogError(UpdateError.VERIFY, token)
                 }
             } catch (e: CancellationException) {
-                // Cancela este intento: borra solo los temporales de SU token
+                // Cancela este intento: borra solo los temporales de SU intento
                 // (nunca toca una descarga nueva iniciada tras cancelar).
-                val updatesDir = File(appContext.cacheDir, "updates")
-                File(updatesDir, "update-$token.part").delete()
-                File(updatesDir, "TasaBCV-Clean-update-$token.apk").delete()
+                cleanupAttemptFiles(token)
                 throw e
             } catch (_: Exception) {
                 if (token == activeToken) {
@@ -483,6 +526,7 @@ object AppUpdater {
                 }
             } finally {
                 if (dialogDownloadJob === coroutineContext[Job]) dialogDownloadJob = null
+                attemptFiles.remove(token)
             }
         }
         dialogDownloadJob = job
@@ -490,10 +534,10 @@ object AppUpdater {
 
     /**
      * Cancela la descarga del cartel diario: invalida la operación, cancela el
-     * job (el bucle de descarga comprueba cancelación y borra su `.part`),
-     * elimina temporales de `updates/` conservando un pendiente válido y
-     * devuelve el cartel a los botones «Más tarde / Actualizar ahora» sin
-     * consumir el turno diario ni lanzar el instalador.
+     * job (el bucle de descarga comprueba cancelación y borra los temporales
+     * únicos de su intento), elimina temporales de `updates/` conservando un
+     * pendiente válido y devuelve el cartel a los botones «Más tarde /
+     * Actualizar ahora» sin consumir el turno diario ni lanzar el instalador.
      */
     fun cancelDialogDownload(context: Context) {
         if (activeOp != OperationKind.DIALOG_DOWNLOAD) return
@@ -712,6 +756,13 @@ object AppUpdater {
     // Descarga y validación del APK
     // ---------------------------------------------------------------------
 
+    /**
+     * Descarga, valida y devuelve el APK en [DownloadResult]. Los temporales
+     * tienen nombre único por intento; cualquier fallo (red, E/S de escritura
+     * o cierre de los `use`, tamaño, SHA-256, renombrado o validación del APK)
+     * se resuelve como fallo y el `finally` borra los temporales, mientras que
+     * la cancelación cooperativa se propaga como CancellationException.
+     */
     private suspend fun downloadApk(
         context: Context,
         info: UpdateInfo,
@@ -728,12 +779,13 @@ object AppUpdater {
         if (!updatesDir.exists() && !updatesDir.mkdirs()) {
             return DownloadResult.DownloadFailed
         }
-        // Restos de intentos anteriores: se limpian SOLO al iniciar una
-        // descarga nueva y conservando el pendiente válido si existiera.
-        cleanUpdatesDir(updatesDir, readPending(context)?.path)
-
-        val partFile = File(updatesDir, "update-$attemptId.part")
-        val finalFile = File(updatesDir, "TasaBCV-Clean-update-$attemptId.apk")
+        // Nombre único por intento: el token se reinicia en cada proceso, así
+        // que se combina con nanoTime para no chocar con el APK de un
+        // pendiente guardado por un proceso anterior.
+        val attemptKey = "$attemptId-${System.nanoTime()}"
+        val partFile = File(updatesDir, "update-$attemptKey.part")
+        val finalFile = File(updatesDir, "TasaBCV-Clean-update-$attemptKey.apk")
+        attemptFiles[attemptId] = AttemptFiles(partFile, finalFile)
         var connection: HttpURLConnection? = null
         var result: DownloadResult = DownloadResult.DownloadFailed
         try {
@@ -866,21 +918,31 @@ object AppUpdater {
                     // Última comprobación de cancelación tras validar: si se
                     // canceló durante la verificación, el finally borra el APK.
                     coroutineContext.ensureActive()
-
-                    // Éxito: limpia restos anteriores (un pendiente viejo queda superado).
-                    cleanUpdatesDir(updatesDir, finalFile.absolutePath)
-                    onProgress(100)
-                    result = DownloadResult.Success(finalFile)
-                    // Si la cancelación llega en este último tramo, el catch
-                    // cambia el resultado y el finally borra el APK validado.
-                    coroutineContext.ensureActive()
-                    return result
                 }
             }
+            // Recién ahora, con los `use` ya cerrados sin errores, se marca el
+            // éxito: si el cierre lanza E/S, el catch lo trata como descarga
+            // fallida y el finally borra el APK validado (sin huérfanos).
+            coroutineContext.ensureActive()
+            // La limpieza global de restos anteriores la hace deliverUpdate
+            // cuando este intento ya está validado y garantizado como pendiente
+            // o instalación; hacerla aquí podría borrar archivos de otro
+            // intento si la coroutine se cancela justo después.
+            onProgress(100)
+            result = DownloadResult.Success(finalFile)
+            // Si la cancelación llega en este último tramo, el catch cambia
+            // el resultado y el finally borra el APK validado.
+            coroutineContext.ensureActive()
+            return result
         } catch (e: CancellationException) {
             // Cancelación cooperativa: el finally borra los temporales.
             result = DownloadResult.DownloadFailed
             throw e
+        } catch (_: Exception) {
+            // Cualquier fallo de E/S/cierre no previsto se informa como
+            // descarga fallida; el finally borra el temporal/APK.
+            result = DownloadResult.DownloadFailed
+            return result
         } finally {
             // Solo limpia/desconecta ESTA conexión (las descargas nuevas usan
             // otro token y nunca se ven afectadas por una vieja).
@@ -1068,7 +1130,19 @@ object AppUpdater {
             .apply()
     }
 
-    /** Borra los archivos de updates/ salvo [keepPath] (si existe). */
+    /** Borra los temporales del intento [attemptId] (si siguen registrados). */
+    private fun cleanupAttemptFiles(attemptId: Long) {
+        attemptFiles.remove(attemptId)?.let { files ->
+            files.partFile.delete()
+            files.finalFile.delete()
+        }
+    }
+
+    /**
+     * Borra los archivos de updates/ salvo [keepPath] (si existe). Con
+     * [keepPath] nulo se usa al volver a la app sin pendiente ni operación
+     * activa para retirar APKs huérfanos.
+     */
     private fun cleanUpdatesDir(updatesDir: File, keepPath: String?) {
         val keepFile = keepPath?.let { File(it) }
         updatesDir.listFiles()?.forEach { child ->
@@ -1143,6 +1217,72 @@ object AppUpdater {
     }
 }
 
+/** Escala máxima que aplica boundedSp al mensaje de error del cartel diario. */
+private const val ErrorTextMaxScale = 1.1f
+
+/**
+ * Mayor tamaño base (entre 14f y 9f, en pasos de 0,5f) con el que [text],
+ * pintado con boundedSp([ErrorTextMaxScale]) en Poppins SemiBold y sin
+ * separación extra, cabe en 2 líneas sin recorte al ancho interior real
+ * [availableWidthDp]. Mide el salto de línea REAL con TextMeasurer (no una
+ * estimación por carácter): un texto puede envolver en 3 líneas aunque su
+ * ancho total quepa en 2. Devuelve el tamaño base para usar con boundedSp.
+ */
+private fun fittedTwoLineErrorBase(
+    measurer: TextMeasurer,
+    density: Density,
+    fontScale: Float,
+    text: String,
+    availableWidthDp: Float
+): Float {
+    val effectiveScale = fontScale
+        .coerceAtLeast(0.85f)
+        .coerceAtMost(ErrorTextMaxScale)
+    val maxWidthPx = with(density) {
+        availableWidthDp.coerceAtLeast(1f).dp.roundToPx()
+    }.coerceAtLeast(1)
+    // Se mide con fontScale = 1 y el tamaño ya renderizado en sp para que el
+    // layout use exactamente los píxeles que pintará boundedSp.
+    val measureDensity = Density(density.density, fontScale = 1f)
+    val baseStyle = TextStyle(
+        fontFamily = PoppinsFontFamily,
+        fontWeight = FontWeight.SemiBold,
+        letterSpacing = 0.sp
+    )
+    val annotated = AnnotatedString(text)
+    var base = 14f
+    while (base >= 9f) {
+        val layout = measurer.measure(
+            text = annotated,
+            style = baseStyle.copy(fontSize = (base * effectiveScale).sp),
+            maxLines = 2,
+            constraints = Constraints(maxWidth = maxWidthPx),
+            density = measureDensity
+        )
+        if (!layout.hasVisualOverflow && layout.lineCount <= 2) return base
+        base -= 0.5f
+    }
+    return 9f
+}
+
+/** [fittedTwoLineErrorBase] recordado por texto/ancho/letra/densidad: cero trabajo por frame. */
+@Composable
+private fun rememberTwoLineErrorBase(
+    measurer: TextMeasurer,
+    text: String,
+    innerWidthDp: Float,
+    fontScale: Float,
+    density: Density
+): Float = remember(text, innerWidthDp, fontScale, density) {
+    fittedTwoLineErrorBase(
+        measurer = measurer,
+        density = density,
+        fontScale = fontScale,
+        text = text,
+        availableWidthDp = innerWidthDp
+    )
+}
+
 /**
  * Cartel de cristal que aparece cuando la revisión automática diaria encuentra
  * una versión nueva: muestra número de versión, resumen de mejoras y los
@@ -1200,6 +1340,8 @@ fun UpdatePromptDialog(info: UpdateInfo) {
                 ) {
                     val innerWidthDp = (maxWidth.value - 44f).coerceAtLeast(40f)
                     val dialogMaxHeight = maxHeight
+                    val density = LocalDensity.current
+                    val measurer = rememberTextMeasurer()
                     val titleText = stringResource(R.string.update_dialog_title)
                     val titleBase = fittedSingleLineBase(
                         base = 18f,
@@ -1226,6 +1368,10 @@ fun UpdatePromptDialog(info: UpdateInfo) {
                     val laterText = stringResource(R.string.update_dialog_later)
                     val nowText = stringResource(R.string.update_dialog_now)
                     val cancelText = stringResource(R.string.update_dialog_cancel)
+                    val offlineErrorText = stringResource(R.string.update_card_offline)
+                    val downloadErrorText = stringResource(R.string.update_card_download_failed)
+                    val verifyErrorText = stringResource(R.string.update_card_verify_failed)
+                    val installErrorText = stringResource(R.string.update_card_install_failed)
                     val buttonTextWidthDp = ((innerWidthDp - 12f) / 2f - 16f).coerceAtLeast(40f)
                     // Botones con hasta 2 líneas: el piso de 11sp solo aplica
                     // si la palabra más larga cabe; en anchos extremos el
@@ -1278,9 +1424,28 @@ fun UpdatePromptDialog(info: UpdateInfo) {
                     val nowRendered = nowBase * effectiveScale
                     val laterRendered = laterBase * effectiveScale
                     val cancelRendered = cancelBase * effectiveScale
-                    val errorRendered = 14f * fontScale
+                    // Error a 2 líneas: tamaño base máximo que cabe sin recorte
+                    // en el ancho interior real, medido con TextMeasurer y
+                    // recordado por texto/ancho/letra (cero trabajo por frame).
+                    // La reserva usa el mayor tamaño renderizado entre los 4
+                    // mensajes posibles, con el mismo tope de escala que el Text.
+                    val offlineErrorBase = rememberTwoLineErrorBase(
+                        measurer, offlineErrorText, innerWidthDp, fontScale, density
+                    )
+                    val downloadErrorBase = rememberTwoLineErrorBase(
+                        measurer, downloadErrorText, innerWidthDp, fontScale, density
+                    )
+                    val verifyErrorBase = rememberTwoLineErrorBase(
+                        measurer, verifyErrorText, innerWidthDp, fontScale, density
+                    )
+                    val installErrorBase = rememberTwoLineErrorBase(
+                        measurer, installErrorText, innerWidthDp, fontScale, density
+                    )
+                    val errorRendered = maxOf(
+                        offlineErrorBase, downloadErrorBase, verifyErrorBase, installErrorBase
+                    ) * fontScale
                         .coerceAtLeast(0.85f)
-                        .coerceAtMost(1.1f)
+                        .coerceAtMost(ErrorTextMaxScale)
                     val reserveProgressText =
                         stringResource(R.string.update_card_downloading, 100)
                     val reserveProgressBase = fittedSingleLineBase(
@@ -1418,9 +1583,16 @@ fun UpdatePromptDialog(info: UpdateInfo) {
                                         UpdateError.INSTALL -> R.string.update_card_install_failed
                                         UpdateError.OFFLINE -> R.string.update_card_offline
                                     }
+                                    val errorText = stringResource(errorTextRes)
+                                    val errorBase = when (state.error) {
+                                        UpdateError.DOWNLOAD -> downloadErrorBase
+                                        UpdateError.VERIFY -> verifyErrorBase
+                                        UpdateError.INSTALL -> installErrorBase
+                                        UpdateError.OFFLINE -> offlineErrorBase
+                                    }
                                     Text(
-                                        text = stringResource(errorTextRes),
-                                        fontSize = 14f.boundedSp(1.1f),
+                                        text = errorText,
+                                        fontSize = errorBase.boundedSp(ErrorTextMaxScale),
                                         letterSpacing = 0.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         color = colors.error,

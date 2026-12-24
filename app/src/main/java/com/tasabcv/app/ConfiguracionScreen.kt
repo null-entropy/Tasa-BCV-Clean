@@ -22,7 +22,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -122,10 +122,9 @@ private fun ajustesSizing(availableHeightDp: Int): AjustesSizing {
 // Mediciones del plan de Ajustes para decidir si hace falta desplazamiento
 // de seguridad. Se usa el medidor real de Compose (TextMeasurer) una sola vez
 // por cambio de tamaño/letra: costo cero en reposo y sin estimaciones frágiles.
+// La vista previa de cada tema es cuadrada (1:1): su alto mínimo depende del
+// ancho real de la celda, no de una altura fija que se deforme al estirarse.
 // ---------------------------------------------------------------------------
-
-/** Altura mínima de la vista previa de cada tema (bandas claro + oscuro). */
-private val ThemePreviewMinHeight = 44.dp
 
 /** Zonas táctiles mínimas cómodas (≈48dp) de controles de Ajustes. */
 private val UpdateCardMinTouchHeight = 48.dp
@@ -285,9 +284,17 @@ private fun computeAjustesPlan(
     val personalFixed = 2f * cardPaddingV.value + maxOf(22f, titleLine) +
         sizing.sectionGap.value + bannerHeight +
         (sizing.sectionGap.value + 2f) + temasRowHeight + sizing.sectionGap.value
-    // Holgura de 2dp sobre la vista previa mínima: absorbe redondeos de
-    // layout/fuente para que la vista previa nunca baje de 44dp reales.
-    val gridMinHeight = ThemePreviewMinHeight.value + 4f + labelLine + 2f
+    // La vista previa de cada tema es CUADRADA (1:1): su alto mínimo es el
+    // ancho real de una celda (4 columnas con 8dp de separación) más los 4dp
+    // del hueco y la caja de línea de la etiqueta. La caja de línea se toma
+    // como la mayor entre la calculada por lineHeight (1,4em) y la medida real,
+    // con 1dp de holgura para redondeos de layout/fuente.
+    val previewCellWidth = ((cardInnerWidthDp - 3f * 8f) / 4f).coerceAtLeast(1f)
+    val labelLineHeight = renderedFontSize(
+        sizing.labelFontSize, fontScale, sizing.maxFontScale
+    ) * 1.4f
+    val labelBoxHeight = maxOf(labelLineHeight, labelLine)
+    val gridMinHeight = previewCellWidth + 4f + labelBoxHeight + 1f
     val personalMin = personalFixed + gridMinHeight
 
     val totalMin = 2f * outerV.value + card1Height + gap.value + personalMin +
@@ -309,9 +316,11 @@ private fun computeAjustesPlan(
  *      la misma transición del pie de Tasas) que busca, descarga e instala.
  *   4. Información fija al pie: versión, fuente, creador y lema.
  * Las 3 separaciones entre fichas y el marco exterior usan el mismo margen
- * universal de toda la app. En tamaños normales no hay desplazamiento; si el
- * alto real no alcanza para letra legible y una cuadrícula útil, se habilita
- * un desplazamiento vertical de seguridad.
+ * universal de toda la app. Las vistas previas de tema son cuadradas (1:1) y
+ * nunca se estiran ni aplastan con la letra o la densidad. En tamaños normales
+ * no hay desplazamiento; si el alto real no alcanza para letra legible y una
+ * cuadrícula de miniaturas cuadradas útil, se habilita un desplazamiento
+ * vertical de seguridad.
  */
 @Composable
 fun ConfiguracionScreen() {
@@ -484,14 +493,14 @@ fun ConfiguracionScreen() {
                             )
                         }
                         Spacer(Modifier.height(sizing.sectionGap))
-                        // Justificado: más palabras por línea para que el texto
-                        // quede parejo de borde a borde dentro de la ficha.
+                        // Alineación natural a la izquierda (sin justificar): con
+                        // letra grande el justificado estira las líneas y deja
+                        // huecos enormes entre palabras.
                         // Altura de línea natural de Poppins (sin lineHeight fijo).
                         Text(
                             text = texts.widgetDescription,
                             fontSize = sizing.bodyFontSize.boundedSp(sizing.maxFontScale),
                             color = colors.muted,
-                            textAlign = TextAlign.Justify,
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
@@ -695,8 +704,9 @@ private fun UpdateCheckCard(sizing: AjustesSizing, cardPaddingH: Dp, textWidthDp
  * Ficha "Personalización": encabezado con pincel, banner informativo del modo
  * (estático, sin flecha: solo comunica) y cuadrícula de 4 temas. La selección
  * persiste y repinta el widget al momento. Sin línea divisoria entre el banner
- * y la fila "Temas" (separación limpia y más compacta); la cuadrícula conserva
- * una altura mínima útil gracias al plan de desplazamiento de seguridad.
+ * y la fila "Temas" (separación limpia y más compacta); la cuadrícula usa
+ * vistas previas cuadradas (1:1) centradas en el espacio sobrante y el plan
+ * de desplazamiento de seguridad garantiza que nunca se aplasten.
  */
 @Composable
 private fun PersonalizacionCard(
@@ -867,30 +877,33 @@ private fun PersonalizacionCard(
 
                 Spacer(Modifier.height(sizing.sectionGap))
 
-                // Cuadrícula: 4 celdas con weight(1f) que toman el alto libre de la
-                // ficha para que las 4 fichas de Ajustes llenen la pantalla sin
-                // estirar los huecos entre fichas.
-                Row(
+                // Cuadrícula: 4 vistas previas cuadradas (1:1) de alto propio.
+                // La fila se centra en el espacio vertical sobrante de la ficha
+                // para absorber pantallas altas sin estirar las miniaturas.
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    contentAlignment = Alignment.Center
                 ) {
-                    ThemeVariant.values().forEach { candidate ->
-                        ThemePreviewCell(
-                            variant = candidate,
-                            selected = candidate == variant,
-                            sizing = sizing,
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxHeight(),
-                            onSelect = {
-                                if (ThemeStore.variant != candidate) {
-                                    ThemeStore.select(candidate)
-                                    DolarWidgetProvider.refreshAll(context)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        ThemeVariant.values().forEach { candidate ->
+                            ThemePreviewCell(
+                                variant = candidate,
+                                selected = candidate == variant,
+                                sizing = sizing,
+                                modifier = Modifier.weight(1f),
+                                onSelect = {
+                                    if (ThemeStore.variant != candidate) {
+                                        ThemeStore.select(candidate)
+                                        DolarWidgetProvider.refreshAll(context)
+                                    }
                                 }
-                            }
-                        )
+                            )
+                        }
                     }
                 }
             }
@@ -928,10 +941,12 @@ private fun ModeIndicator(
 }
 
 /**
- * Celda de tema: previsualización de DOBLE tono — banda clara arriba, banda
- * oscura abajo, hairline divisor — con la paleta REAL de esa variante; bajo
- * las bandas, la etiqueta. Seleccionada = borde de acento + insignia de check.
- * Todo el dibujo es estático (una sola pasada, cero animación continua).
+ * Celda de tema: previsualización CUADRADA (1:1) de DOBLE tono — banda clara
+ * arriba, banda oscura abajo, hairline divisor — con la paleta REAL de esa
+ * variante; bajo las bandas, la etiqueta. La proporción es fija por ancho de
+ * celda (nunca se estira con el alto disponible). Seleccionada = borde de
+ * acento + insignia de check. Todo el dibujo es estático (una sola pasada,
+ * cero animación continua).
  */
 @Composable
 private fun ThemePreviewCell(
@@ -975,14 +990,13 @@ private fun ThemePreviewCell(
             availableWidthDp = maxWidth.value,
             inheritedLetterSpacing = false
         )
-        Column(modifier = Modifier.fillMaxSize()) {
+        Column(modifier = Modifier.fillMaxWidth()) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1f)
-                    // La vista previa nunca baja de 44dp; el plan reserva
-                    // holgura para que esto se cumpla también en modo scroll.
-                    .heightIn(min = ThemePreviewMinHeight)
+                    // Proporción cuadrada estable (1:1): el alto sale del ancho
+                    // real de la celda y nunca se deforma con la pantalla.
+                    .aspectRatio(1f)
                     .clip(shape)
                     .border(
                         if (selected) 1.5.dp else 1.dp,
@@ -1032,7 +1046,8 @@ private fun ThemePreviewCell(
                 fontSize = labelBase.boundedSp(sizing.maxFontScale),
                 // Caja de línea IDÉNTICA en las 4 celdas (proporcional a la
                 // etiqueta base): aunque «Sistema» reduzca su fontSize por
-                // ancho, todas las vistas previas conservan el mismo alto.
+                // ancho, todas las vistas previas conservan el mismo alto. El
+                // plan de Ajustes calcula el mínimo con esta misma fórmula.
                 lineHeight = (sizing.labelFontSize * 1.4f).boundedSp(sizing.maxFontScale),
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                 letterSpacing = 0.sp,

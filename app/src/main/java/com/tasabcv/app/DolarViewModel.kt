@@ -152,6 +152,8 @@ class DolarViewModel(application: Application) : AndroidViewModel(application) {
      * Busca el histórico del día anterior en segundo plano. Solo aplica el
      * resultado si la generación del refresco no cambió y la tasa/fecha sigue
      * siendo la misma que originó la búsqueda (nunca pisa una más nueva).
+     * La búsqueda bloqueante recibe una comprobación cooperativa del Job para
+     * detenerse entre intentos y no aceptar resultados si fue cancelada.
      */
     private fun launchPreviousSearch(
         currency: String,
@@ -161,9 +163,12 @@ class DolarViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         previousJobs.remove(currency)?.cancel()
         val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
+            val currentJob = coroutineContext[Job]
             try {
                 val previous = withContext(Dispatchers.IO) {
-                    repository.fetchPreviousRate(currency, fecha)
+                    repository.fetchPreviousRate(currency, fecha) {
+                        currentJob?.isActive == true
+                    }
                 } ?: return@launch
                 if (generation != refreshGeneration) return@launch
                 // applyPreviousIfCurrent valida bajo el candado que la tasa/fecha

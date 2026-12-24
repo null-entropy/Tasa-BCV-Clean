@@ -21,25 +21,6 @@ object Format {
     fun number(value: Double): String = numberFormat.format(value)
 
     /**
-     * Entrada del usuario a Double: en Venezuela los puntos son miles y las comas decimales.
-     */
-    fun parseUserInput(raw: String): Double? {
-        if (raw.isBlank()) return null
-
-        val trimmed = raw.trim()
-        val sanitized = if (trimmed.endsWith(',') || trimmed.endsWith('.')) {
-            trimmed.dropLast(1)
-        } else {
-            trimmed
-        }
-
-        if (sanitized.isEmpty()) return null
-
-        val normalized = sanitized.replace(".", "").replace(",", ".")
-        return normalized.toDoubleOrNull()
-    }
-
-    /**
      * Formatea una fecha ISO (con o sin hora/offset) a "dd/MM/yyyy".
      * Extrae y valida `yyyy-MM-dd` del prefijo sin usar java.time (API 24+
      * seguro): dígitos, separadores, mes 1..12 y día real del mes (bisiesto
